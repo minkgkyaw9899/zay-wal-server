@@ -36,6 +36,10 @@ Go 1.27, Echo v5 (`github.com/labstack/echo/v5`, handlers take `*echo.Context`),
 - Money as float. It is an `int64` of whole units (later phases).
 - Running migrations on the request path.
 - Em dashes in any text. Use commas, colons or parentheses.
+- Letting Postgres raise a constraint error on user data: its log echoes the row (emails). Use `ON CONFLICT DO NOTHING`.
+- Echo v5 `StartTLS` with an absolute cert path fails (fs.FS). Pass the file bytes.
+- Per-email and per-IP limits make repeated manual curl tests return 429 and null tokens. Check each status before using a variable from a reply.
+- Bind-mounted source on macOS does not deliver file events: air needs `poll = true`.
 
 ## Shared docs (read-only here, pull before planning)
 `../zaywal-docs/`: `BUSINESS_LOGIC.md`, `SDLC.md`, `api/CONVENTIONS.md`, `features/<slug>/{intent,spec}.md`, `handoff/`. Edit them only when the contract must change, and tell the owner first. Clients (`../ZayWalIOS`, `../ZayWalAndroid`) are read-only for the server.

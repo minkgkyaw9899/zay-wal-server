@@ -1,6 +1,6 @@
 # Plan: Auth (server)
 
-Status: awaiting approval. Date: 2026-12-11.
+Status: approved 2026-12-11, implemented. See section 13 for what changed while building.
 Built from `zaywal-docs` commit `7d0166650b19692043a2f5ff066ad74e9b796934` (`features/auth/{intent,spec}.md`, `api/CONVENTIONS.md`, `handoff/SERVER_AUTH_PHASE_1.md`, BUSINESS_LOGIC 4, 13, 14).
 Goal: iOS and Android switch from their fake repositories to this server. iOS `LiveAuthRepository` is the contract check: paths `v1/auth/...`, bodies, `user = {id, displayName, language}`, error `code` plus `details.{attemptsLeft,retryAfter}`.
 
@@ -136,3 +136,24 @@ Startup refuses to run if: a secret is missing, short or equals an `.env.example
 
 ## 12. Open decisions (all DEFAULT, tell me to change)
 HS256 versus EdDSA for the access token. Refresh lifetime 30 days sliding with no absolute session cap. Strict reuse detection with no grace window. Rate limit numbers in section 4. argon2id parameters. Purge job for expired refresh tokens deferred (table grows slowly, app user has no DELETE until it is built). Plain-text emails only. Request ids as random hex.
+
+## 13. As built: departures from this plan
+- **Postgres adapter** is two types, `Users` and `Sessions`, because both ports have a `Create` method.
+- **Mailer port** returns nothing (best effort, async). Enqueue failures are logged without addresses.
+- **Email provider (Resend).** Used through its SMTP endpoint (`smtp.resend.com:465`, implicit TLS, user `resend`, password is a sending-only API key named `zaywal-server-dev`). No new Go library. Dev default stays Mailpit. `SMTP_RECIPIENT_ALLOWLIST` limits recipients while a real provider is configured. Sender is `onboarding@resend.dev` until a domain is verified (a subdomain such as `mail.<domain>` is recommended). The key lives only in `.env` (git-ignored). Not tested against Resend itself (no key yet): the TLS plus AUTH path is tested against a local TLS SMTP server.
+- **Duplicate email** uses `INSERT ... ON CONFLICT DO NOTHING`, and Postgres runs with `log_error_verbosity=terse`. Reason: a constraint violation makes Postgres write the email into its own log (found by the log scan).
+- **Added** `make env` (random secrets into `.env`), `make migrate-status`, `make migrate-reset`, `cmd/migrate reset-down`, `/healthz`, `/readyz`, dev-only `panichook` build tag (route `/v1/_test/panic`), air polling (file events do not cross the macOS bind mount).
+- **Integration tests** (`-tags integration`, run in the stack): Valkey scripts (atomic attempts, cooldown, single-use token, rate window) and Postgres (rotation race, reuse, expiry, logout, reset).
+- **Verification tokens** keep the email in Valkey for 10 minutes (needed to create the user). Valkey must be treated as holding personal data briefly.
+- **Not built:** purge of expired refresh tokens (app user has no DELETE), auth middleware for access tokens (verify function exists in `adapter/crypto/jwt.go`).
+- **Known gap:** `govulncheck` reports GO-2026-7038 (encoding/json) and GO-2026-7052 (net/http http2) in Go 1.27.4. Fixed in Go 1.27.5, not yet in the `golang:1.27-alpine` image. Bump the toolchain and re-run when it ships.
+
+## 14. Review outcomes (verifier and security-reviewer, 2 of 5 subagents used)
+Verifier: no failures, A1 to A8 pass with real waits. Security reviewer: no Critical or High.
+- **Fixed:** M4 the dev API container could read `.env` and the CA key and held DDL credentials. Compose now mounts only source and the server cert and key, and the API has no `MIGRATE_DATABASE_URL` (verified inside the container).
+- **Open, recommended next (need your decision):**
+  - M1 hourly send cap counts requests rejected by the 60 s cooldown, so anyone can lock an email out of register and forgot for an hour. Fix: count only issued codes.
+  - M2 per-email login cap locks the real owner out for 15 min. Fix: count failures only, key on email plus IP with a higher per-email ceiling.
+  - M3 unbounded concurrent argon2id (64 MiB each) allows CPU and memory exhaustion. Fix: semaphore with fail-fast 503, container `mem_limit`.
+  - L2 pass `TrustLoopback/LinkLocal/PrivateNet(false)` with `TRUSTED_PROXY_CIDRS`. L4 reject duplicate JSON keys. L5 ASCII-only hostnames in emails, no domain literals. L6 reject Cf/Zl/Zp in display names. L7 reject equal JWT and HMAC secrets, lower the argon2 parameter ceiling. L3 Valkey ACL user for production. L9 `Allow` header on 405, pin the Mailpit tag, `cap_drop` and `no-new-privileges`.
+- **Behaviour to know:** per-IP limits are one global bucket in dev (every request arrives from the Podman gateway IP). Access tokens stay valid up to 15 minutes after a session is revoked until the auth middleware exists. A valid token consumed while Postgres is down is burned.
