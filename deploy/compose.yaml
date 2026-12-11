@@ -52,7 +52,11 @@ services:
     environment:
       MIGRATE_DATABASE_URL: postgres://zaywal_migrator:${ZAYWAL_MIGRATOR_PASSWORD}@postgres:5432/zaywal?sslmode=disable
     volumes:
-      - ..:/app:ro
+      # Only the source the build needs. Never mount the repo root: it holds .env and the CA key.
+      - ../cmd:/app/cmd:ro
+      - ../db:/app/db:ro
+      - ../go.mod:/app/go.mod:ro
+      - ../go.sum:/app/go.sum:ro
       - gocache:/home/app/.cache
     depends_on:
       postgres:
@@ -71,7 +75,6 @@ services:
       HTTP_TLS_CERT_FILE: ${HTTP_TLS_CERT_FILE:-}
       HTTP_TLS_KEY_FILE: ${HTTP_TLS_KEY_FILE:-}
       DATABASE_URL: postgres://zaywal_app:${ZAYWAL_APP_PASSWORD}@postgres:5432/zaywal?sslmode=disable
-      MIGRATE_DATABASE_URL: postgres://zaywal_migrator:${ZAYWAL_MIGRATOR_PASSWORD}@postgres:5432/zaywal?sslmode=disable
       VALKEY_ADDR: valkey:6379
       VALKEY_PASSWORD: ${VALKEY_PASSWORD}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
@@ -86,8 +89,15 @@ services:
       AUTH_OTP_TTL: ${AUTH_OTP_TTL:-120s}
       AUTH_OTP_RESEND_AFTER: ${AUTH_OTP_RESEND_AFTER:-60s}
     volumes:
-      - ..:/app:ro
-      - ../.local/tls:/tls:ro
+      # Only source plus the server cert and key. Not .env, not the CA key, no DDL credentials.
+      - ../cmd:/app/cmd:ro
+      - ../internal:/app/internal:ro
+      - ../db:/app/db:ro
+      - ../go.mod:/app/go.mod:ro
+      - ../go.sum:/app/go.sum:ro
+      - ../deploy/air.toml:/app/deploy/air.toml:ro
+      - ../.local/tls/server.pem:/tls/server.pem:ro
+      - ../.local/tls/server.key:/tls/server.key:ro
       - gocache:/home/app/.cache
     depends_on:
       postgres:
