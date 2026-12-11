@@ -1,0 +1,26 @@
+# Secrets and local config
+.env
+.env.*
+!.env.example
+.local/
+*.pem
+*.key
+*.crt
+
+# Build and dev output
+bin/
+tmp/
+*.test
+*.out
+coverage.*
+
+# Container volumes and data
+volumes/
+pgdata/
+valkeydata/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
