@@ -1,0 +1,18 @@
+# Development image: Alpine, hot reload with air. Not for production.
+FROM docker.io/library/golang:1.27-alpine
+
+RUN apk add --no-cache ca-certificates git \
+ && adduser -D -u 10001 app \
+ && mkdir -p /app /home/app/.cache /home/app/go /tmp/air \
+ && chown -R app:app /app /home/app /tmp/air
+
+ENV GOFLAGS=-buildvcs=false \
+    GOCACHE=/home/app/.cache/go-build \
+    GOPATH=/home/app/go
+
+USER app
+# Dev tool only (pinned). Not a project dependency.
+RUN go install github.com/air-verse/air@v1.67.4
+
+WORKDIR /app
+CMD ["/home/app/go/bin/air", "-c", "deploy/air.toml"]

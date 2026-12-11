@@ -1,0 +1,61 @@
+COMPOSE ?= podman compose -f deploy/compose.yaml --env-file .env --profile tools
+
+.PHONY: up down logs ps run migrate-up migrate-down migrate-status migrate-reset tls-dev build vet fmt fmt-check test test-integration vuln ci
+
+up: ## start the dev stack in the background (api, postgres, valkey, mailpit)
+	$(COMPOSE) up -d --build
+
+down: ## stop the dev stack (keeps volumes)
+	$(COMPOSE) down
+
+logs: ## follow api logs
+	$(COMPOSE) logs -f api
+
+ps:
+	$(COMPOSE) ps
+
+run: ## start the stack with the api in the foreground
+	$(COMPOSE) up --build api
+
+migrate-up: ## apply all migrations (migration DB user)
+	$(COMPOSE) run --rm migrate up
+
+migrate-down: ## roll back one migration
+	$(COMPOSE) run --rm migrate down
+
+migrate-status:
+	$(COMPOSE) run --rm migrate status
+
+migrate-reset: ## roll back ALL migrations (dev only, proves Down works)
+	$(COMPOSE) run --rm migrate reset-down
+
+tls-dev: ## create a local CA and server certificate in .local/tls (dev only)
+	./scripts/dev-tls.sh
+
+build:
+	go build ./...
+
+vet:
+	go vet ./...
+
+fmt:
+	gofmt -w .
+
+fmt-check:
+	@test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
+
+test:
+	go test ./...
+
+test-integration: ## real Postgres and Valkey, runs inside the api container
+	$(COMPOSE) exec api go test -tags integration ./...
+
+vuln: ## govulncheck (install: go install golang.org/x/vuln/cmd/govulncheck@latest)
+	@command -v govulncheck >/dev/null 2>&1 || { echo "govulncheck not installed"; exit 1; }
+	govulncheck ./...
+
+ci: build vet fmt-check test vuln
+
+.PHONY: env
+env: ## create .env with random secrets (never overwrites)
+	./scripts/init-env.sh
