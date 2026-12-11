@@ -120,6 +120,17 @@ type fakeLimiter struct {
 	down  bool
 }
 
+func (f *fakeLimiter) Peek(_ context.Context, scope, subject string, max int, window time.Duration) (time.Duration, error) {
+	if f.down {
+		return 0, domain.Unavailable(fmt.Errorf("valkey down"))
+	}
+	k := scope + "|" + subject
+	if s, ok := f.start[k]; ok && f.clock.Now().Before(s.Add(window)) && f.hits[k] >= max {
+		return f.start[k].Add(window).Sub(f.clock.Now()), nil
+	}
+	return 0, nil
+}
+
 func (f *fakeLimiter) Hit(_ context.Context, scope, subject string, max int, window time.Duration) (time.Duration, error) {
 	if f.down {
 		return 0, domain.Unavailable(fmt.Errorf("valkey down"))
@@ -269,11 +280,30 @@ func (f *fakeSecrets) OpaqueToken() string {
 }
 func (f *fakeSecrets) TokenHash(t string) []byte { return []byte("th:" + t) }
 
-type fakeHasher struct{ dummy int }
+type fakeHasher struct {
+	dummy int
+	busy  bool
+}
 
-func (f *fakeHasher) Hash(p string) (string, error) { return "hash:" + p, nil }
-func (f *fakeHasher) Compare(p, h string) bool      { return bytes.Equal([]byte("hash:"+p), []byte(h)) }
-func (f *fakeHasher) DummyCompare(string)           { f.dummy++ }
+func (f *fakeHasher) Hash(_ context.Context, p string) (string, error) {
+	if f.busy {
+		return "", port.ErrBusy
+	}
+	return "hash:" + p, nil
+}
+func (f *fakeHasher) Compare(_ context.Context, p, h string) (bool, error) {
+	if f.busy {
+		return false, port.ErrBusy
+	}
+	return bytes.Equal([]byte("hash:"+p), []byte(h)), nil
+}
+func (f *fakeHasher) DummyCompare(context.Context, string) error {
+	if f.busy {
+		return port.ErrBusy
+	}
+	f.dummy++
+	return nil
+}
 
 type fakeIssuer struct{}
 
@@ -334,7 +364,8 @@ func newHarness() *harness {
 	}, Config{
 		OTPTTL: 120 * time.Second, ResendAfter: 60 * time.Second, MaxAttempts: 5,
 		RefreshTTL: 720 * time.Hour, VerificationTTL: 10 * time.Minute,
-		Limits: Limits{rule, rule, rule, rule, rule, rule, rule},
+		Limits: Limits{SendEmail: rule, SendEmailIP: rule, SendIP: rule, VerifyEmail: rule, VerifyEmailIP: rule, VerifyIP: rule,
+			LoginEmail: rule, LoginEmailIP: rule, LoginIP: rule, TokenIP: rule},
 	})
 	return h
 }

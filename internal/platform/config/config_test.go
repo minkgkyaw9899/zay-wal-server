@@ -79,3 +79,38 @@ func TestErrorNeverContainsSecrets(t *testing.T) {
 		t.Fatalf("config error leaked a value: %v", err)
 	}
 }
+
+func TestSecretsMustDiffer(t *testing.T) {
+	same := strings.Repeat("s", 40)
+	if _, err := Load(env(map[string]string{"AUTH_JWT_SECRET": same, "AUTH_HMAC_SECRET": same})); err == nil {
+		t.Fatal("identical JWT and HMAC secrets were accepted")
+	}
+}
+
+func TestPlaceholderAnywhereIsRejected(t *testing.T) {
+	for _, v := range []string{strings.Repeat("x", 30) + "changeme", "ChangeMe" + strings.Repeat("0", 40), "replace-me-with-a-real-secret-value-0000", "your-secret-here-your-secret-here-0000"} {
+		if _, err := Load(env(map[string]string{"AUTH_JWT_SECRET": v})); err == nil {
+			t.Errorf("placeholder-looking secret accepted: %q", v)
+		}
+	}
+}
+
+func TestNewLimitDefaults(t *testing.T) {
+	c, err := Load(env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := c.Auth.Limits
+	if l.SendEmailIP.Max != 5 || l.SendEmail.Max != 30 || l.LoginEmailIP.Max != 10 || l.LoginEmail.Max != 50 {
+		t.Fatalf("limits %+v", l)
+	}
+	if c.Auth.Argon2Concurrency < 1 {
+		t.Fatalf("argon2 concurrency %d", c.Auth.Argon2Concurrency)
+	}
+}
+
+func TestArgon2ConcurrencyHasAnUpperBound(t *testing.T) {
+	if _, err := Load(env(map[string]string{"AUTH_ARGON2_CONCURRENCY": "1000"})); err == nil {
+		t.Fatal("a value that would exceed the container memory was accepted")
+	}
+}

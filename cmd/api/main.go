@@ -74,7 +74,7 @@ func run() error {
 		Users: authpg.NewUsers(db), Sessions: authpg.NewSessions(db),
 		OTP: store, Tokens: store, Limiter: store,
 		Issuer:  crypto.NewJWT(cfg.Auth.JWTSecret, cfg.Auth.AccessTTL),
-		Hasher:  crypto.NewArgon2id(),
+		Hasher:  crypto.NewArgon2id(cfg.Auth.Argon2Concurrency),
 		Secrets: crypto.NewSecrets(cfg.Auth.HMACSecret),
 		Mailer:  authmail.New(queue),
 		Clock:   clock.System{},
@@ -82,16 +82,17 @@ func run() error {
 		OTPTTL: cfg.Auth.OTPTTL, ResendAfter: cfg.Auth.OTPResendAfter, MaxAttempts: 5,
 		RefreshTTL: cfg.Auth.RefreshTTL, VerificationTTL: cfg.Auth.VerificationTTL,
 		Limits: usecase.Limits{
-			SendEmail: rule(l.SendEmail), SendIP: rule(l.SendIP),
-			VerifyEmail: rule(l.VerifyEmail), VerifyIP: rule(l.VerifyIP),
-			LoginEmail: rule(l.LoginEmail), LoginIP: rule(l.LoginIP), TokenIP: rule(l.TokenIP),
+			SendEmail: rule(l.SendEmail), SendEmailIP: rule(l.SendEmailIP), SendIP: rule(l.SendIP),
+			VerifyEmail: rule(l.VerifyEmail), VerifyEmailIP: rule(l.VerifyEmailIP), VerifyIP: rule(l.VerifyIP),
+			LoginEmail: rule(l.LoginEmail), LoginEmailIP: rule(l.LoginEmailIP), LoginIP: rule(l.LoginIP), TokenIP: rule(l.TokenIP),
 		},
 	})
 
-	e := echo.New()
+	e := echo.NewWithConfig(echo.Config{Router: httpx.NewRouter()})
 	e.Logger = log
 	if len(cfg.HTTP.TrustedProxies) > 0 {
-		opts := make([]echo.TrustOption, 0, len(cfg.HTTP.TrustedProxies))
+		// Echo trusts loopback, link-local and private ranges by default. Trust only what is configured.
+		opts := []echo.TrustOption{echo.TrustLoopback(false), echo.TrustLinkLocal(false), echo.TrustPrivateNet(false)}
 		for _, n := range cfg.HTTP.TrustedProxies {
 			opts = append(opts, echo.TrustIPRange(n))
 		}

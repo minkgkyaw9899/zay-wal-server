@@ -61,6 +61,11 @@ func Envelope(log *slog.Logger, bodyLimit int64, hsts bool) echo.MiddlewareFunc 
 				if unexpected && !panicked {
 					log.Error("request failed", "requestId", id, "errorType", fmt.Sprintf("%T", errors.Unwrap(err)), "error", sanitize(err))
 				}
+				if api.Status == http.StatusMethodNotAllowed {
+					if allow, ok := c.Get(echo.ContextKeyHeaderAllow).(string); ok && allow != "" {
+						c.Response().Header().Set("Allow", allow)
+					}
+				}
 				writeError(c, api)
 			}
 
@@ -78,3 +83,16 @@ func Envelope(log *slog.Logger, bodyLimit int64, hsts bool) echo.MiddlewareFunc 
 // sanitize keeps only the error text of infrastructure errors. Domain code
 // must never put personal data in an error string.
 func sanitize(err error) string { return err.Error() }
+
+// NewRouter returns the router for the API. OPTIONS is not supported (native apps send no CORS preflight),
+// so it answers like any other wrong method: 405 method_not_allowed in the envelope with an Allow header.
+func NewRouter() echo.Router {
+	return echo.NewRouter(echo.RouterConfig{
+		OptionsMethodHandler: func(c *echo.Context) error {
+			if allow, ok := c.Get(echo.ContextKeyHeaderAllow).(string); ok && allow != "" {
+				c.Response().Header().Set("Allow", allow)
+			}
+			return NewError(http.StatusMethodNotAllowed, CodeMethod, "Method not allowed.")
+		},
+	})
+}

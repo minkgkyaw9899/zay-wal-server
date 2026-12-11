@@ -164,3 +164,25 @@ func TestIntegration_RateLimitWindow(t *testing.T) {
 		t.Fatal("window did not reset")
 	}
 }
+
+// Peek is read-only: it never creates or advances a counter, and refuses exactly when Hit would.
+func TestIntegration_PeekIsReadOnly(t *testing.T) {
+	s, ctx, subj := store(t), context.Background(), uniq(t)
+	for i := 0; i < 5; i++ {
+		if d, err := s.Peek(ctx, "peek", subj, 2, time.Minute); err != nil || d != 0 {
+			t.Fatalf("peek on an empty counter: %v %v", d, err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if d, _ := s.Hit(ctx, "peek", subj, 2, time.Minute); d != 0 {
+			t.Fatalf("hit %d refused", i+1)
+		}
+	}
+	d, err := s.Peek(ctx, "peek", subj, 2, time.Minute)
+	if err != nil || d <= 0 || d > time.Minute {
+		t.Fatalf("peek at the limit: %v %v", d, err)
+	}
+	if d, _ := s.Hit(ctx, "peek", subj, 2, time.Minute); d <= 0 {
+		t.Fatal("hit after peek was not refused")
+	}
+}

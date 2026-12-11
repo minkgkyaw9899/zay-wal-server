@@ -16,7 +16,7 @@ type Rule struct {
 }
 
 type Limits struct {
-	SendEmail, SendIP, VerifyEmail, VerifyIP, LoginEmail, LoginIP, TokenIP Rule
+	SendEmail, SendEmailIP, SendIP, VerifyEmail, VerifyEmailIP, VerifyIP, LoginEmail, LoginEmailIP, LoginIP, TokenIP Rule
 }
 
 type Config struct {
@@ -46,9 +46,20 @@ type Service struct {
 	cfg Config
 }
 
+// New panics at startup when a rate-limit rule is unset, so a wiring slip can never leave a limit silently off.
 func New(d Deps, cfg Config) *Service {
 	if cfg.MaxAttempts == 0 {
 		cfg.MaxAttempts = 5
+	}
+	l := cfg.Limits
+	for name, r := range map[string]Rule{
+		"SendEmail": l.SendEmail, "SendEmailIP": l.SendEmailIP, "SendIP": l.SendIP,
+		"VerifyEmail": l.VerifyEmail, "VerifyEmailIP": l.VerifyEmailIP, "VerifyIP": l.VerifyIP,
+		"LoginEmail": l.LoginEmail, "LoginEmailIP": l.LoginEmailIP, "LoginIP": l.LoginIP, "TokenIP": l.TokenIP,
+	} {
+		if r.Max <= 0 || r.Window <= 0 {
+			panic("auth: rate limit rule " + name + " is not set")
+		}
 	}
 	return &Service{Deps: d, cfg: cfg}
 }
@@ -96,7 +107,7 @@ func (s *Service) StartRegistration(ctx context.Context, rawEmail string, m Meta
 	if !ok {
 		return Challenge{}, emailError()
 	}
-	if err := s.sendLimits(ctx, email, m); err != nil {
+	if err := s.checkSend(ctx, email, m); err != nil {
 		return Challenge{}, err
 	}
 	exists, err := s.userExists(ctx, email)
@@ -112,7 +123,7 @@ func (s *Service) StartPasswordReset(ctx context.Context, rawEmail string, m Met
 	if !ok {
 		return Challenge{}, emailError()
 	}
-	if err := s.sendLimits(ctx, email, m); err != nil {
+	if err := s.checkSend(ctx, email, m); err != nil {
 		return Challenge{}, err
 	}
 	exists, err := s.userExists(ctx, email)
@@ -124,11 +135,47 @@ func (s *Service) StartPasswordReset(ctx context.Context, rawEmail string, m Met
 	return s.issue(ctx, domain.PurposeReset, email, m, exists, false)
 }
 
-func (s *Service) sendLimits(ctx context.Context, email string, m Meta) error {
-	if err := s.limit(ctx, "send_email", email, s.cfg.Limits.SendEmail); err != nil {
-		return err
+// sendBudgets are the three send limits: per IP, per (email, IP) and per email. The per (email, IP)
+// budget is tight so an attacker only burns their own, the per-email one is a high ceiling that still
+// bounds email bombing from many addresses.
+func (s *Service) sendBudgets(email string, m Meta) []budget {
+	l := s.cfg.Limits
+	return []budget{
+		{"send_ip", m.IP, l.SendIP},
+		{"send_email_ip", email + "|" + m.IP, l.SendEmailIP},
+		{"send_email", email, l.SendEmail},
 	}
-	return s.limit(ctx, "send_ip", m.IP, s.cfg.Limits.SendIP)
+}
+
+type budget struct {
+	scope, subject string
+	rule           Rule
+}
+
+// checkSend refuses when a send budget is already spent. It only reads, so a refused request costs nothing.
+func (s *Service) checkSend(ctx context.Context, email string, m Meta) error {
+	for _, b := range s.sendBudgets(email, m) {
+		ra, err := s.Limiter.Peek(ctx, b.scope, b.subject, b.rule.Max, b.rule.Window)
+		if err != nil {
+			return err
+		}
+		if ra > 0 {
+			return domain.ErrRateLimited(ceilSeconds(ra))
+		}
+	}
+	return nil
+}
+
+// countSend charges the budgets, and only runs after a code was really issued. The resend cooldown is
+// claimed atomically by OTP.Issue, so parallel requests cannot all get here: refused requests (cooldown,
+// over budget) never count, and a burst cannot drain someone else's hourly allowance.
+func (s *Service) countSend(ctx context.Context, email string, m Meta) error {
+	for _, b := range s.sendBudgets(email, m) {
+		if _, err := s.Limiter.Hit(ctx, b.scope, b.subject, b.rule.Max, b.rule.Window); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) userExists(ctx context.Context, email string) (bool, error) {
@@ -155,6 +202,9 @@ func (s *Service) issue(ctx context.Context, p domain.Purpose, email string, m M
 	}
 	if ra > 0 {
 		return Challenge{}, domain.ErrRateLimited(ceilSeconds(ra))
+	}
+	if err := s.countSend(ctx, email, m); err != nil {
+		return Challenge{}, err
 	}
 	switch {
 	case deliverCode:
@@ -183,10 +233,15 @@ func (s *Service) verify(ctx context.Context, p domain.Purpose, rawEmail, code s
 	if !domain.ValidOTPFormat(code) {
 		return "", domain.ErrValidation(map[string]string{"otp": "invalid"})
 	}
-	if err := s.limit(ctx, "verify_email", email, s.cfg.Limits.VerifyEmail); err != nil {
+	// Tight budget per (email, IP) so one IP cannot block the owner, plus a higher per-email ceiling.
+	// The 5-attempt cap on the code itself is the real brute-force defence.
+	if err := s.limit(ctx, "verify_ip", m.IP, s.cfg.Limits.VerifyIP); err != nil {
 		return "", err
 	}
-	if err := s.limit(ctx, "verify_ip", m.IP, s.cfg.Limits.VerifyIP); err != nil {
+	if err := s.limit(ctx, "verify_email_ip", email+"|"+m.IP, s.cfg.Limits.VerifyEmailIP); err != nil {
+		return "", err
+	}
+	if err := s.limit(ctx, "verify_email", email, s.cfg.Limits.VerifyEmail); err != nil {
 		return "", err
 	}
 	res, err := s.OTP.Verify(ctx, p, email, s.Secrets.OTPHash(p, email, code), s.cfg.MaxAttempts)
@@ -233,11 +288,12 @@ func (s *Service) CompleteRegistration(ctx context.Context, in CompleteInput, m 
 	if err := domain.ValidatePassword(in.Password); err != nil {
 		return Session{}, err
 	}
-	email, err := s.Tokens.Consume(ctx, domain.PurposeRegister, s.Secrets.TokenHash(in.RegistrationToken))
+	// Hash first: a busy hasher (503) must not burn the single-use token.
+	hash, err := s.Hasher.Hash(ctx, in.Password)
 	if err != nil {
-		return Session{}, err
+		return Session{}, hasherError(err)
 	}
-	hash, err := s.Hasher.Hash(in.Password)
+	email, err := s.Tokens.Consume(ctx, domain.PurposeRegister, s.Secrets.TokenHash(in.RegistrationToken))
 	if err != nil {
 		return Session{}, err
 	}
@@ -260,21 +316,31 @@ func (s *Service) Login(ctx context.Context, rawEmail, password string, m Meta) 
 	if len(password) > domain.MaxPasswordBytes {
 		return Session{}, domain.ErrInvalidCredentials
 	}
-	if err := s.limit(ctx, "login_email", email, s.cfg.Limits.LoginEmail); err != nil {
+	// Tight budget per (email, IP) so an attacker only burns their own, plus a higher per-email ceiling.
+	if err := s.limit(ctx, "login_ip", m.IP, s.cfg.Limits.LoginIP); err != nil {
 		return Session{}, err
 	}
-	if err := s.limit(ctx, "login_ip", m.IP, s.cfg.Limits.LoginIP); err != nil {
+	if err := s.limit(ctx, "login_email_ip", email+"|"+m.IP, s.cfg.Limits.LoginEmailIP); err != nil {
+		return Session{}, err
+	}
+	if err := s.limit(ctx, "login_email", email, s.cfg.Limits.LoginEmail); err != nil {
 		return Session{}, err
 	}
 	user, err := s.Users.FindByEmail(ctx, email)
 	if errors.Is(err, domain.ErrUserNotFound) {
-		s.Hasher.DummyCompare(password)
+		if err := s.Hasher.DummyCompare(ctx, password); err != nil {
+			return Session{}, hasherError(err)
+		}
 		return Session{}, domain.ErrInvalidCredentials
 	}
 	if err != nil {
 		return Session{}, err
 	}
-	if !s.Hasher.Compare(password, user.PasswordHash) {
+	ok, err = s.Hasher.Compare(ctx, password, user.PasswordHash)
+	if err != nil {
+		return Session{}, hasherError(err)
+	}
+	if !ok {
 		return Session{}, domain.ErrInvalidCredentials
 	}
 	return s.newSession(ctx, user)
@@ -303,11 +369,12 @@ func (s *Service) ResetPassword(ctx context.Context, resetToken, newPassword str
 	if err := domain.ValidatePassword(newPassword); err != nil {
 		return err
 	}
-	email, err := s.Tokens.Consume(ctx, domain.PurposeReset, s.Secrets.TokenHash(resetToken))
+	// Hash first: a busy hasher (503) must not burn the single-use token.
+	hash, err := s.Hasher.Hash(ctx, newPassword)
 	if err != nil {
-		return err
+		return hasherError(err)
 	}
-	hash, err := s.Hasher.Hash(newPassword)
+	email, err := s.Tokens.Consume(ctx, domain.PurposeReset, s.Secrets.TokenHash(resetToken))
 	if err != nil {
 		return err
 	}
@@ -353,4 +420,12 @@ func (s *Service) Logout(ctx context.Context, refreshToken string, m Meta) error
 		return err
 	}
 	return s.Sessions.RevokeByTokenHash(ctx, s.Secrets.TokenHash(refreshToken), s.Clock.Now())
+}
+
+// hasherError turns a busy hasher into 503 unavailable. A check is never skipped.
+func hasherError(err error) error {
+	if errors.Is(err, port.ErrBusy) {
+		return domain.Unavailable(err)
+	}
+	return err
 }

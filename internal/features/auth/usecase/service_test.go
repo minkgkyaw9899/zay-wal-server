@@ -382,3 +382,208 @@ func TestValidationRejectsBadEmailAndOTPFormat(t *testing.T) {
 		wantCode(t, err, domain.CodeValidation)
 	}
 }
+
+// M1: an attacker must not be able to lock the real owner out of getting codes.
+func TestM1_AttackerCannotBlockVictimsCodes(t *testing.T) {
+	h := newHarness()
+	h.svc.cfg.Limits.SendEmailIP = Rule{Max: 5, Window: time.Hour}
+	h.svc.cfg.Limits.SendEmail = Rule{Max: 30, Window: time.Hour}
+	attacker := Meta{IP: "198.51.100.9", Language: domain.LangEn}
+	victim := Meta{IP: "203.0.113.50", Language: domain.LangEn}
+	for i := 0; i < 5; i++ {
+		if _, err := h.svc.StartRegistration(ctx, demo, attacker); err != nil {
+			t.Fatalf("attacker request %d: %v", i, err)
+		}
+		h.clock.Advance(61 * time.Second)
+	}
+	_, err := h.svc.StartRegistration(ctx, demo, attacker)
+	wantCode(t, err, domain.CodeRateLimited) // attacker is capped for itself
+	if _, err := h.svc.StartRegistration(ctx, demo, victim); err != nil {
+		t.Fatalf("the real owner was blocked by someone else's requests: %v", err)
+	}
+}
+
+// Requests refused by the resend cooldown must not eat the hourly budget.
+func TestM1_CooldownRejectionsDoNotConsumeBudget(t *testing.T) {
+	h := newHarness()
+	h.svc.cfg.Limits.SendEmailIP = Rule{Max: 3, Window: time.Hour}
+	h.svc.cfg.Limits.SendEmail = Rule{Max: 30, Window: time.Hour}
+	if _, err := h.svc.StartRegistration(ctx, demo, meta); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ { // impatient double clicks inside the cooldown
+		_, err := h.svc.StartRegistration(ctx, demo, meta)
+		wantCode(t, err, domain.CodeRateLimited)
+	}
+	h.clock.Advance(61 * time.Second)
+	if _, err := h.svc.StartRegistration(ctx, demo, meta); err != nil {
+		t.Fatalf("budget was eaten by cooldown rejections: %v", err)
+	}
+}
+
+// The per-email ceiling still bounds email bombing from many IPs.
+func TestM1_PerEmailCeilingStillBoundsBombing(t *testing.T) {
+	h := newHarness()
+	h.svc.cfg.Limits.SendEmail = Rule{Max: 4, Window: time.Hour}
+	var last error
+	for i := 0; i < 6; i++ {
+		_, last = h.svc.StartRegistration(ctx, demo, Meta{IP: "198.51.100." + string(rune('1'+i)), Language: domain.LangEn})
+		h.clock.Advance(61 * time.Second)
+	}
+	wantCode(t, last, domain.CodeRateLimited)
+	if got := len(h.mail.sent); got != 4 {
+		t.Fatalf("%d emails sent, ceiling is 4", got)
+	}
+}
+
+// M2: wrong passwords from one address must not lock the real owner out.
+func TestM2_AttackerCannotLockOwnerOutOfLogin(t *testing.T) {
+	h := newHarness()
+	register(t, h, demo, "password1")
+	h.svc.cfg.Limits.LoginEmailIP = Rule{Max: 10, Window: 15 * time.Minute}
+	h.svc.cfg.Limits.LoginEmail = Rule{Max: 50, Window: 15 * time.Minute}
+	attacker := Meta{IP: "198.51.100.9", Language: domain.LangEn}
+	for i := 0; i < 10; i++ {
+		_, err := h.svc.Login(ctx, demo, "wrong-guess-1", attacker)
+		wantCode(t, err, domain.CodeInvalidCredentials)
+	}
+	_, err := h.svc.Login(ctx, demo, "wrong-guess-1", attacker)
+	wantCode(t, err, domain.CodeRateLimited)
+	owner := Meta{IP: "203.0.113.50", Language: domain.LangEn}
+	if _, err := h.svc.Login(ctx, demo, "password1", owner); err != nil {
+		t.Fatalf("the owner was locked out by the attacker: %v", err)
+	}
+}
+
+func TestM2_PerEmailCeilingStillBoundsDistributedGuessing(t *testing.T) {
+	h := newHarness()
+	h.svc.cfg.Limits.LoginEmail = Rule{Max: 6, Window: 15 * time.Minute}
+	var last error
+	for i := 0; i < 8; i++ {
+		_, last = h.svc.Login(ctx, demo, "wrong-guess-1", Meta{IP: "198.51.100." + string(rune('1'+i)), Language: domain.LangEn})
+	}
+	wantCode(t, last, domain.CodeRateLimited)
+}
+
+// M3: a busy hasher fails closed with unavailable, never skips the check.
+func TestM3_BusyHasherFailsClosed(t *testing.T) {
+	h := newHarness()
+	register(t, h, demo, "password1")
+	h.hasher.busy = true
+	_, err := h.svc.Login(ctx, demo, "password1", meta)
+	wantCode(t, err, domain.CodeUnavailable)
+	_, err = h.svc.Login(ctx, "nobody@example.com", "password1", meta)
+	wantCode(t, err, domain.CodeUnavailable)
+}
+
+func TestNewRefusesAnUnsetRateLimitRule(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("an unset rule must stop startup, not turn a limit off")
+		}
+	}()
+	h := newHarness()
+	cfg := h.svc.cfg
+	cfg.Limits.LoginEmailIP = Rule{}
+	New(h.svc.Deps, cfg)
+}
+
+// M-A: hammering verify for someone's email from one IP must not block that person's own verification.
+// (Five wrong codes still lock a code by design, A3. The owner recovers with Resend.)
+func TestMA_AttackerCannotBlockVictimVerification(t *testing.T) {
+	h := newHarness()
+	h.svc.cfg.Limits.VerifyEmailIP = Rule{Max: 8, Window: 10 * time.Minute}
+	h.svc.cfg.Limits.VerifyEmail = Rule{Max: 40, Window: 10 * time.Minute}
+	attacker := Meta{IP: "198.51.100.9", Language: domain.LangEn}
+	var last error
+	for i := 0; i < 12; i++ { // no code exists yet for this email
+		_, last = h.svc.VerifyRegistration(ctx, demo, "000000", attacker)
+	}
+	wantCode(t, last, domain.CodeRateLimited) // the attacker is capped for itself
+	owner := Meta{IP: "203.0.113.50", Language: domain.LangEn}
+	if _, err := h.svc.StartRegistration(ctx, demo, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.VerifyRegistration(ctx, demo, "123456", owner); err != nil {
+		t.Fatalf("the owner could not verify: %v", err)
+	}
+}
+
+// M-B: a busy hasher must not burn the single-use token.
+func TestMB_BusyHasherDoesNotBurnRegistrationToken(t *testing.T) {
+	h := newHarness()
+	if _, err := h.svc.StartRegistration(ctx, demo, meta); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := h.svc.VerifyRegistration(ctx, demo, "123456", meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.hasher.busy = true
+	_, err = h.svc.CompleteRegistration(ctx, CompleteInput{tok, "Demo User", "password1", "en"}, meta)
+	wantCode(t, err, domain.CodeUnavailable)
+	h.hasher.busy = false
+	if _, err := h.svc.CompleteRegistration(ctx, CompleteInput{tok, "Demo User", "password1", "en"}, meta); err != nil {
+		t.Fatalf("token was burned by the 503: %v", err)
+	}
+}
+
+func TestMB_BusyHasherDoesNotBurnResetToken(t *testing.T) {
+	h := newHarness()
+	register(t, h, demo, "password1")
+	h.clock.Advance(61 * time.Second)
+	if _, err := h.svc.StartPasswordReset(ctx, demo, meta); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := h.svc.VerifyPasswordReset(ctx, demo, "123456", meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.hasher.busy = true
+	wantCode(t, h.svc.ResetPassword(ctx, tok, "new-password-2", meta), domain.CodeUnavailable)
+	h.hasher.busy = false
+	if err := h.svc.ResetPassword(ctx, tok, "new-password-2", meta); err != nil {
+		t.Fatalf("token was burned by the 503: %v", err)
+	}
+}
+
+// M-C: only a code that was really issued costs budget, including the per-IP one.
+func TestMC_RefusedRequestsCostNoBudgetAtAll(t *testing.T) {
+	h := newHarness()
+	h.svc.cfg.Limits.SendIP = Rule{Max: 3, Window: time.Hour}
+	if _, err := h.svc.StartRegistration(ctx, demo, meta); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		_, err := h.svc.StartRegistration(ctx, demo, meta)
+		wantCode(t, err, domain.CodeRateLimited)
+	}
+	for i := 0; i < 2; i++ { // two more real sends fit in a budget of 3
+		h.clock.Advance(61 * time.Second)
+		if _, err := h.svc.StartRegistration(ctx, demo, meta); err != nil {
+			t.Fatalf("real send %d refused, refusals ate the budget: %v", i+2, err)
+		}
+	}
+	h.clock.Advance(61 * time.Second)
+	_, err := h.svc.StartRegistration(ctx, demo, meta)
+	wantCode(t, err, domain.CodeRateLimited) // the 4th real send is over budget
+}
+
+// A request refused for budget must not issue a code or invalidate the owner's code.
+func TestMC_OverBudgetDoesNotIssueOrInvalidate(t *testing.T) {
+	h := newHarness()
+	h.svc.cfg.Limits.SendEmailIP = Rule{Max: 1, Window: time.Hour}
+	if _, err := h.svc.StartRegistration(ctx, demo, meta); err != nil {
+		t.Fatal(err)
+	}
+	sent := len(h.mail.sent)
+	h.clock.Advance(61 * time.Second)
+	_, err := h.svc.StartRegistration(ctx, demo, meta)
+	wantCode(t, err, domain.CodeRateLimited)
+	if len(h.mail.sent) != sent {
+		t.Fatal("a mail went out for a refused request")
+	}
+	if _, err := h.svc.VerifyRegistration(ctx, demo, "123456", meta); err != nil {
+		t.Fatalf("the earlier code was invalidated by a refused request: %v", err)
+	}
+}

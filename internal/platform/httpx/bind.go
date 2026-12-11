@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"unicode"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/labstack/echo/v5"
@@ -35,20 +37,24 @@ func Bind(c *echo.Context, dst any) error {
 	if err != nil || mt != "application/json" {
 		return NewError(http.StatusUnsupportedMediaType, CodeMediaType, "Content-Type must be application/json.")
 	}
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
 			return NewError(http.StatusRequestEntityTooLarge, CodeTooLarge, "The request body is too large.")
 		}
+		return NewError(http.StatusBadRequest, CodeValidation, "The request body could not be read.")
+	}
+	// Go keeps the last duplicate key while a proxy or WAF may read the first: refuse the ambiguity.
+	if hasDuplicateKeys(raw) {
+		return NewError(http.StatusBadRequest, CodeValidation, "The request body has a duplicate key.")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
 		return NewError(http.StatusBadRequest, CodeValidation, "The request body is not valid JSON.")
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			return NewError(http.StatusRequestEntityTooLarge, CodeTooLarge, "The request body is too large.")
-		}
 		return NewError(http.StatusBadRequest, CodeValidation, "The request body must be a single JSON object.")
 	}
 	if err := validate.Struct(dst); err != nil {
@@ -74,4 +80,67 @@ func ValidationError(fields map[string]string) *APIError {
 	e := NewError(http.StatusBadRequest, CodeValidation, "One or more fields are not valid.")
 	e.Details = map[string]any{"fields": fields}
 	return e
+}
+
+// hasDuplicateKeys reports a repeated object key (case-insensitive, like Go's field matching) at any depth.
+// Syntax errors return false here: the normal decoder reports them.
+func hasDuplicateKeys(raw []byte) bool {
+	type frame struct {
+		obj       bool
+		keys      map[string]bool
+		expectKey bool
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var stack []frame
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{':
+				stack = append(stack, frame{obj: true, keys: map[string]bool{}, expectKey: true})
+			case '[':
+				stack = append(stack, frame{})
+			case '}', ']':
+				stack = stack[:len(stack)-1]
+				if n := len(stack); n > 0 && stack[n-1].obj {
+					stack[n-1].expectKey = true // the child value is complete
+				}
+			}
+			continue
+		}
+		n := len(stack)
+		if n == 0 || !stack[n-1].obj {
+			continue
+		}
+		top := &stack[n-1]
+		if top.expectKey {
+			key := foldKey(tok.(string))
+			if top.keys[key] {
+				return true
+			}
+			top.keys[key] = true
+			top.expectKey = false
+		} else {
+			top.expectKey = true // scalar value consumed
+		}
+	}
+}
+
+// foldKey maps a key to one canonical form per simple-case-folding class (the matching rule of
+// encoding/json), so "pa\u017Fsword" and "password", or the Kelvin sign and "k", collide.
+func foldKey(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		min := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < min {
+				min = f
+			}
+		}
+		b.WriteRune(min)
+	}
+	return b.String()
 }

@@ -3,6 +3,7 @@ package port
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/minkgkyaw9899/zay-wal-server/internal/features/auth/domain"
@@ -83,17 +84,22 @@ type VerificationTokenStore interface {
 // RateLimiter is an atomic fixed-window counter. retryAfter > 0 means limited.
 type RateLimiter interface {
 	Hit(ctx context.Context, scope, subject string, max int, window time.Duration) (retryAfter time.Duration, err error)
+	// Peek reports whether the next Hit would be refused, without counting anything.
+	Peek(ctx context.Context, scope, subject string, max int, window time.Duration) (retryAfter time.Duration, err error)
 }
 
 type TokenIssuer interface {
 	Issue(userID, sessionID string, now time.Time) (token string, expiresIn time.Duration, err error)
 }
 
+// ErrBusy means the hasher has no free slot. Callers fail closed (503), never skip the check.
+var ErrBusy = errors.New("password hasher busy")
+
 type PasswordHasher interface {
-	Hash(password string) (string, error)
-	Compare(password, hash string) bool
+	Hash(ctx context.Context, password string) (string, error)
+	Compare(ctx context.Context, password, hash string) (bool, error)
 	// DummyCompare burns the same work as Compare, for unknown emails.
-	DummyCompare(password string)
+	DummyCompare(ctx context.Context, password string) error
 }
 
 // Secrets creates and hashes random values.

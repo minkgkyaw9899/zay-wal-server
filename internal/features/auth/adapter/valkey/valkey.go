@@ -137,6 +137,27 @@ func (s *Store) Consume(ctx context.Context, p domain.Purpose, tokenHash []byte)
 	return v, nil
 }
 
+// peekScript: KEYS[1]=counter. ARGV: limit, window_ms. Returns the wait in ms when the counter already
+// reached the limit (the next hit would be refused), else 0. It never writes.
+// It is a script on purpose: valkey-go retries plain read-only commands until the context deadline, so a
+// GET would hang for the whole request timeout when Valkey is down. Scripts fail fast (503 unavailable).
+var peekScript = vk.NewLuaScript(`
+local c = tonumber(redis.call('GET', KEYS[1]) or '0')
+if c < tonumber(ARGV[1]) then return 0 end
+local pttl = redis.call('PTTL', KEYS[1])
+if pttl < 0 then return tonumber(ARGV[2]) end
+return pttl`)
+
+// Peek is read-only: it returns the wait when the next Hit would be refused.
+func (s *Store) Peek(ctx context.Context, scope, subject string, max int, window time.Duration) (time.Duration, error) {
+	key := "rl:" + scope + ":" + crypto.KeyHMAC(s.key, "rl", scope, subject)
+	n, err := peekScript.Exec(ctx, s.c, []string{key}, []string{strconv.Itoa(max), ms(window)}).AsInt64()
+	if err != nil {
+		return 0, down(err)
+	}
+	return time.Duration(n) * time.Millisecond, nil
+}
+
 func (s *Store) Hit(ctx context.Context, scope, subject string, max int, window time.Duration) (time.Duration, error) {
 	key := "rl:" + scope + ":" + crypto.KeyHMAC(s.key, "rl", scope, subject)
 	n, err := hitScript.Exec(ctx, s.c, []string{key}, []string{strconv.Itoa(max), ms(window)}).AsInt64()

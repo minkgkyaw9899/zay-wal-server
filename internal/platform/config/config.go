@@ -41,8 +41,9 @@ type Config struct {
 		OTPTTL, OTPResendAfter time.Duration
 		AccessTTL, RefreshTTL  time.Duration
 		VerificationTTL        time.Duration
+		Argon2Concurrency      int
 		Limits                 struct {
-			SendEmail, SendIP, VerifyEmail, VerifyIP, LoginEmail, LoginIP, TokenIP RateRule
+			SendEmail, SendEmailIP, SendIP, VerifyEmail, VerifyEmailIP, VerifyIP, LoginEmail, LoginEmailIP, LoginIP, TokenIP RateRule
 		}
 	}
 }
@@ -115,11 +116,17 @@ func (l *loader) secret(key string) string {
 	if len(v) < 32 {
 		l.bad("%s must be at least 32 characters", key)
 	}
-	if strings.HasPrefix(strings.ToLower(v), "changeme") {
-		l.bad("%s still has the placeholder value", key)
+	low := strings.ToLower(v)
+	for _, p := range placeholders {
+		if strings.Contains(low, p) {
+			l.bad("%s still has a placeholder value", key)
+			break
+		}
 	}
 	return v
 }
+
+var placeholders = []string{"changeme", "change-me", "replace-me", "your-secret", "placeholder", "example"}
 
 func (l *loader) rule(prefix string, max int, window time.Duration) RateRule {
 	return RateRule{Max: l.integer(prefix+"_MAX", max), Window: l.dur(prefix+"_WINDOW", window)}
@@ -220,12 +227,24 @@ func Load(get func(string) string) (Config, error) {
 	c.Auth.AccessTTL = l.dur("AUTH_ACCESS_TTL", 15*time.Minute)
 	c.Auth.RefreshTTL = l.dur("AUTH_REFRESH_TTL", 720*time.Hour)
 	c.Auth.VerificationTTL = l.dur("AUTH_VERIFICATION_TOKEN_TTL", 10*time.Minute)
+	c.Auth.Argon2Concurrency = l.integer("AUTH_ARGON2_CONCURRENCY", 4)
+	if c.Auth.Argon2Concurrency > 8 {
+		l.bad("AUTH_ARGON2_CONCURRENCY must be at most 8 (each hash uses 64 MiB, the dev container has 1 GiB)")
+	}
+	if c.Auth.JWTSecret != "" && c.Auth.JWTSecret == c.Auth.HMACSecret {
+		l.bad("AUTH_JWT_SECRET and AUTH_HMAC_SECRET must be different")
+	}
 	lim := &c.Auth.Limits
-	lim.SendEmail = l.rule("AUTH_RL_SEND_EMAIL", 5, time.Hour)
+	// Per email and IP is the tight budget (an attacker only burns their own). Per email alone is a
+	// high ceiling that still bounds email bombing from many addresses.
+	lim.SendEmailIP = l.rule("AUTH_RL_SEND_EMAIL_IP", 5, time.Hour)
+	lim.SendEmail = l.rule("AUTH_RL_SEND_EMAIL", 30, time.Hour)
 	lim.SendIP = l.rule("AUTH_RL_SEND_IP", 20, time.Hour)
-	lim.VerifyEmail = l.rule("AUTH_RL_VERIFY_EMAIL", 15, 10*time.Minute)
+	lim.VerifyEmailIP = l.rule("AUTH_RL_VERIFY_EMAIL_IP", 8, 10*time.Minute)
+	lim.VerifyEmail = l.rule("AUTH_RL_VERIFY_EMAIL", 40, 10*time.Minute)
 	lim.VerifyIP = l.rule("AUTH_RL_VERIFY_IP", 40, 10*time.Minute)
-	lim.LoginEmail = l.rule("AUTH_RL_LOGIN_EMAIL", 10, 15*time.Minute)
+	lim.LoginEmailIP = l.rule("AUTH_RL_LOGIN_EMAIL_IP", 10, 15*time.Minute)
+	lim.LoginEmail = l.rule("AUTH_RL_LOGIN_EMAIL", 50, 15*time.Minute)
 	lim.LoginIP = l.rule("AUTH_RL_LOGIN_IP", 60, 15*time.Minute)
 	lim.TokenIP = l.rule("AUTH_RL_TOKEN_IP", 60, 10*time.Minute)
 

@@ -17,7 +17,7 @@ type body struct {
 }
 
 func newApp(limit int64) *echo.Echo {
-	e := echo.New()
+	e := echo.NewWithConfig(echo.Config{Router: NewRouter()})
 	e.Pre(Envelope(slog.New(slog.NewJSONHandler(io.Discard, nil)), limit, false))
 	e.POST("/ok", func(c *echo.Context) error {
 		var b body
@@ -130,5 +130,58 @@ func TestBodyTooLargeWithoutContentLength(t *testing.T) {
 	e.ServeHTTP(rec, req)
 	if rec.Code != 413 || !strings.Contains(rec.Body.String(), "payload_too_large") {
 		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestDuplicateJSONKeysRejected(t *testing.T) {
+	e := newApp(1 << 10)
+	for _, payload := range []string{
+		`{"email":"a@b.co","email":"c@d.co"}`,
+		`{"email":"a@b.co","email":"a@b.co"}`,
+	} {
+		rec := call(e, "POST", "/ok", "application/json", payload)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "validation_failed") {
+			t.Fatalf("%s: got %d %s", payload, rec.Code, rec.Body)
+		}
+	}
+	if rec := call(e, "POST", "/ok", "application/json", `{"email":"a@b.co"}`); rec.Code != 200 {
+		t.Fatalf("single key must still work: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestMethodNotAllowedSendsAllowHeader(t *testing.T) {
+	e := newApp(64)
+	rec := call(e, "GET", "/ok", "", "")
+	if rec.Code != 405 || !strings.Contains(rec.Header().Get("Allow"), "POST") {
+		t.Fatalf("405 needs Allow: POST, got %d %q", rec.Code, rec.Header().Get("Allow"))
+	}
+}
+
+// L-3: the duplicate-key check must fold keys the way encoding/json matches them (simple case folding).
+func TestDuplicateKeysFoldLikeTheDecoder(t *testing.T) {
+	e := newApp(1 << 10)
+	for _, payload := range []string{
+		"{\"email\":\"a@b.co\",\"\u212Amail\":\"c@d.co\"}", // Kelvin sign folds to k
+		"{\"email\":\"a@b.co\",\"EMAIL\":\"c@d.co\"}",
+		"{\"e\\u006dail\":\"a@b.co\",\"email\":\"c@d.co\"}", // escaped key
+	} {
+		rec := call(e, "POST", "/ok", "application/json", payload)
+		if rec.Code != 400 {
+			t.Fatalf("%s: got %d %s", payload, rec.Code, rec.Body)
+		}
+	}
+	for _, folded := range []string{"pa\u017Fsword", "\u017Fecret"} { // long s folds to s
+		if !hasDuplicateKeys([]byte("{\"" + folded + "\":1,\"" + strings.NewReplacer("\u017F", "s").Replace(folded) + "\":2}")) {
+			t.Fatalf("%q was not seen as the same key as its ASCII form", folded)
+		}
+	}
+}
+
+// L-5: no bare 204. OPTIONS gets the envelope like everything else.
+func TestOptionsAnswersWithTheEnvelope(t *testing.T) {
+	e := newApp(64)
+	rec := call(e, "OPTIONS", "/ok", "", "")
+	if rec.Code != 405 || !strings.Contains(rec.Body.String(), `"method_not_allowed"`) || rec.Header().Get("Allow") == "" {
+		t.Fatalf("got %d allow=%q %s", rec.Code, rec.Header().Get("Allow"), rec.Body)
 	}
 }
