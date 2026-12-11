@@ -1,6 +1,6 @@
 COMPOSE ?= podman compose -f deploy/compose.yaml --env-file .env --profile tools
 
-.PHONY: up down logs ps run migrate-up migrate-down migrate-status migrate-reset tls-dev build vet fmt fmt-check test test-integration vuln ci
+.PHONY: up-lan tls-dev-lan up down logs ps run migrate-up migrate-down migrate-status migrate-reset tls-dev build vet fmt fmt-check test test-integration vuln ci
 
 up: ## start the dev stack in the background (api, postgres, valkey, mailpit)
 	$(COMPOSE) up -d --build
@@ -31,6 +31,15 @@ migrate-reset: ## roll back ALL migrations (dev only, proves Down works)
 
 tls-dev: ## create a local CA and server certificate in .local/tls (dev only)
 	./scripts/dev-tls.sh
+
+tls-dev-lan: ## reissue ONLY the server certificate with extra names for a phone (TLS_EXTRA_SANS=Mins-MacBook-Air.local), CA unchanged
+	./scripts/dev-tls-lan.sh
+
+# Opt-in: publish the dev API on the LAN. LAN_IP=192.168.x.x binds one interface, default is all (0.0.0.0).
+up-lan: ## start the stack with the API reachable from the Wi-Fi (dev only, see docs/run-guide.md section 6)
+	@case "$(LAN_IP)" in ""|*[!0-9.]*) [ -z "$(LAN_IP)" ] || { echo "LAN_IP must be an IPv4 address"; exit 1; } ;; esac
+	@echo "WARNING: the dev API is now visible to everyone on this Wi-Fi ($(or $(LAN_IP),0.0.0.0):8443). Use a network you trust. Run 'make down && make up' to go back to localhost only."
+	API_BIND=$(or $(LAN_IP),0.0.0.0) $(COMPOSE) up -d --build --force-recreate api
 
 build:
 	go build ./...

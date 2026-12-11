@@ -79,7 +79,7 @@ services:
     mem_limit: 1g   # argon2id runs are bounded (AUTH_ARGON2_CONCURRENCY x 64 MiB), keep the cap anyway
     working_dir: /app
     ports:
-      - "127.0.0.1:8443:8443"
+      - "${API_BIND:-127.0.0.1}:8443:8443"   # localhost only unless make up-lan sets API_BIND
     environment:
       APP_ENV: local
       HTTP_ADDR: ":8443"
