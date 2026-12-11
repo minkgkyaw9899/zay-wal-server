@@ -27,36 +27,36 @@ type otp struct{ subject, lead, expiry, ignore, warn string }
 var otpText = map[domain.Language]map[domain.Purpose]otp{
 	domain.LangEn: {
 		domain.PurposeRegister: {"Verify your email",
-			"Use this code to finish creating your ZayWal account.",
+			"Your ZayWal verification code is:",
 			"This code expires in %s.",
 			"If you did not ask for it, you can safely ignore this email.",
 			"Never share this code with anyone. ZayWal will never ask you for it."},
 		domain.PurposeReset: {"Reset your password",
-			"Use this code to reset your ZayWal password.",
+			"Your ZayWal password reset code is:",
 			"This code expires in %s.",
 			"If you did not ask for it, ignore this email and your password stays the same.",
 			"Never share this code with anyone. ZayWal will never ask you for it."},
 	},
 	domain.LangMy: {
 		domain.PurposeRegister: {"ZayWal အတည်ပြုကုဒ်",
-			"သင်၏ ZayWal အတည်ပြုကုဒ်မှာ အောက်ပါအတိုင်း ဖြစ်ပါသည်။",
+			"သင်၏ ZayWal အတည်ပြုကုဒ်မှာ -",
 			"ဤကုဒ်သည် %s အတွင်း သက်တမ်းကုန်ပါမည်။",
 			"သင်မတောင်းဆိုခဲ့ပါက ဤအီးမေးလ်ကို လျစ်လျူရှုပါ။",
 			"ဤကုဒ်ကို မည်သူ့ကိုမျှ မပေးပါနှင့်။"},
 		domain.PurposeReset: {"ZayWal စကားဝှက် ပြန်လည်သတ်မှတ်ရန်",
-			"သင်၏ ZayWal စကားဝှက် ပြန်လည်သတ်မှတ်ရန် ကုဒ်မှာ အောက်ပါအတိုင်း ဖြစ်ပါသည်။",
+			"သင်၏ ZayWal စကားဝှက် ပြန်လည်သတ်မှတ်ရန် ကုဒ်မှာ -",
 			"ဤကုဒ်သည် %s အတွင်း သက်တမ်းကုန်ပါမည်။",
 			"သင်မတောင်းဆိုခဲ့ပါက ဤအီးမေးလ်ကို လျစ်လျူရှုပါ၊ သင့်စကားဝှက် မပြောင်းလဲပါ။",
 			"ဤကုဒ်ကို မည်သူ့ကိုမျှ မပေးပါနှင့်။"},
 	},
 	domain.LangVi: {
 		domain.PurposeRegister: {"Xác minh email của bạn",
-			"Dùng mã này để hoàn tất việc tạo tài khoản ZayWal của bạn.",
+			"Mã xác minh ZayWal của bạn là:",
 			"Mã hết hạn sau %s.",
 			"Nếu bạn không yêu cầu, hãy bỏ qua email này.",
 			"Không chia sẻ mã này với bất kỳ ai. ZayWal sẽ không bao giờ hỏi mã của bạn."},
 		domain.PurposeReset: {"Đặt lại mật khẩu",
-			"Dùng mã này để đặt lại mật khẩu ZayWal của bạn.",
+			"Mã đặt lại mật khẩu ZayWal của bạn là:",
 			"Mã hết hạn sau %s.",
 			"Nếu bạn không yêu cầu, hãy bỏ qua email này, mật khẩu của bạn không thay đổi.",
 			"Không chia sẻ mã này với bất kỳ ai. ZayWal sẽ không bao giờ hỏi mã của bạn."},
@@ -153,7 +153,7 @@ func render(lang domain.Language, heading, lead, code string, notes []string, wa
 		`</style></head>`)
 	b.WriteString(`<body class="bg" style="margin:0;padding:0;background:#eef4f2;">`)
 	// Preheader: the preview line in the inbox list. Hidden in the body.
-	b.WriteString(`<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">` + e(lead) + `</div>`)
+	b.WriteString(`<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">` + e(heading) + `</div>`)
 	b.WriteString(`<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="bg" style="background:#eef4f2;"><tr><td align="center" style="padding:32px 12px;">`)
 	b.WriteString(`<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:520px;">`)
 
@@ -172,7 +172,7 @@ func render(lang domain.Language, heading, lead, code string, notes []string, wa
 	if code != "" {
 		b.WriteString(`<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>` +
 			`<td align="center" class="codebox" style="background:#ecfdf9;border:1px solid #b6e6dc;border-radius:12px;padding:20px 12px;">` +
-			`<div class="code" style="font:700 36px/1.2 ` + monoStack + `;letter-spacing:10px;color:#0f766e;padding-left:10px;">` + e(code) + `</div></td></tr></table>`)
+			`<div class="code" style="font:700 36px/1.2 ` + monoStack + `;letter-spacing:10px;color:#0f766e;padding-left:10px;-webkit-user-select:all;user-select:all;">` + e(code) + `</div></td></tr></table>`)
 	}
 	for _, n := range notes {
 		b.WriteString(`<p class="mute" style="margin:18px 0 0;font:400 14px/1.6 ` + fontStack + `;color:#5b6f69;">` + e(n) + `</p>`)
