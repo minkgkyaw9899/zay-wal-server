@@ -231,3 +231,16 @@ func mustAddr(s string) *mail.Address {
 	}
 	return a
 }
+
+func TestHTMLMessageIsMultipartAlternative(t *testing.T) {
+	from := mustAddr("ZayWal <noreply@example.com>")
+	b := string(buildMessage(from, mustAddr("demo@example.com"), Message{Subject: "s", Body: "plain မြန်မာ", HTML: "<p>html</p>"}))
+	for _, want := range []string{"multipart/alternative; boundary=", "Content-Type: text/plain; charset=\"utf-8\"", "Content-Type: text/html; charset=\"utf-8\""} {
+		if !strings.Contains(b, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+	if strings.Count(b, "--zw-") != 3 { // two part starts and the closing line
+		t.Fatalf("boundary count wrong")
+	}
+}

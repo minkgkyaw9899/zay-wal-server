@@ -4,9 +4,11 @@ package mailer
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,7 +22,9 @@ import (
 	"time"
 )
 
-type Message struct{ To, Subject, Body string }
+// Message is one email. Body is the plain text part. When HTML is set the mail is sent as
+// multipart/alternative with both parts, so clients that cannot show HTML still read the text.
+type Message struct{ To, Subject, Body, HTML string }
 
 type Sender interface {
 	Send(ctx context.Context, m Message) error
@@ -106,16 +110,35 @@ func buildMessage(from, to *mail.Address, m Message) []byte {
 	h("Subject", mime.QEncoding.Encode("utf-8", clean(m.Subject)))
 	h("Date", time.Now().UTC().Format(time.RFC1123Z))
 	h("MIME-Version", "1.0")
-	h("Content-Type", `text/plain; charset="utf-8"`)
-	h("Content-Transfer-Encoding", "base64")
+	if m.HTML == "" {
+		h("Content-Type", `text/plain; charset="utf-8"`)
+		h("Content-Transfer-Encoding", "base64")
+		b.WriteString("\r\n")
+		writeBase64(&b, m.Body)
+		return []byte(b.String())
+	}
+	rb := make([]byte, 12)
+	_, _ = rand.Read(rb)
+	boundary := "zw-" + hex.EncodeToString(rb)
+	h("Content-Type", `multipart/alternative; boundary="`+boundary+`"`)
 	b.WriteString("\r\n")
-	enc := base64.StdEncoding.EncodeToString([]byte(m.Body))
+	for _, part := range []struct{ typ, body string }{{"text/plain", m.Body}, {"text/html", m.HTML}} {
+		b.WriteString("--" + boundary + "\r\n")
+		b.WriteString("Content-Type: " + part.typ + "; charset=\"utf-8\"\r\n")
+		b.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		writeBase64(&b, part.body)
+	}
+	b.WriteString("--" + boundary + "--\r\n")
+	return []byte(b.String())
+}
+
+func writeBase64(b *strings.Builder, body string) {
+	enc := base64.StdEncoding.EncodeToString([]byte(body))
 	for len(enc) > 76 {
 		b.WriteString(enc[:76] + "\r\n")
 		enc = enc[76:]
 	}
 	b.WriteString(enc + "\r\n")
-	return []byte(b.String())
 }
 
 // Queue sends messages in the background with retry and backoff.

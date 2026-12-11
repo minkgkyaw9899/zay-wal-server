@@ -41,7 +41,7 @@ internal/features/auth/
   adapter/http/      handlers, DTOs, routes, domain error to status mapping
   adapter/postgres/  UserRepo, SessionRepo (sqlx, positional args)
   adapter/valkey/    OTPStore, VerificationTokenStore, RateLimiter (Lua)
-  adapter/mail/      email templates (en, my, vi) and Mailer wrapper
+  adapter/mail/      email templates (en, my, vi), each a styled HTML part plus plain text fallback (multipart/alternative, no remote images), and Mailer wrapper
   adapter/crypto/    argon2id hasher, JWT issuer, HMAC, crypto/rand generator
 deploy/{Containerfile.dev,Containerfile,compose.yaml,postgres/init/01-roles.sh}
 scripts/dev-tls.sh
