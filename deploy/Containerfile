@@ -1,0 +1,16 @@
+# Production image: multi-stage, Alpine, non-root. Sign and scan it in CI.
+FROM docker.io/library/golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ENV CGO_ENABLED=0
+RUN go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api \
+ && go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate
+
+FROM docker.io/library/alpine:3.23
+RUN apk add --no-cache ca-certificates && adduser -D -H -u 10001 app
+COPY --from=build /out/api /out/migrate /usr/local/bin/
+USER 10001:10001
+EXPOSE 8443
+ENTRYPOINT ["/usr/local/bin/api"]

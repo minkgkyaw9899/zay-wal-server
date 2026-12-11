@@ -1,0 +1,15 @@
+root = "."
+tmp_dir = "/tmp/air"
+
+[build]
+  # panichook adds a dev-only route that panics, to prove the error envelope.
+  cmd = "go build -tags panichook -o /tmp/air/api ./cmd/api"
+  bin = "/tmp/air/api"
+  include_ext = ["go", "sql"]
+  exclude_dir = [".git", ".local", "tmp", "bin", "volumes"]
+  delay = 500
+  poll = true
+  poll_interval = 700
+
+[log]
+  time = false
