@@ -148,12 +148,39 @@ HS256 versus EdDSA for the access token. Refresh lifetime 30 days sliding with n
 - **Not built:** purge of expired refresh tokens (app user has no DELETE), auth middleware for access tokens (verify function exists in `adapter/crypto/jwt.go`).
 - **Known gap:** `govulncheck` reports GO-2026-7038 (encoding/json) and GO-2026-7052 (net/http http2) in Go 1.27.4. Fixed in Go 1.27.5, not yet in the `golang:1.27-alpine` image. Bump the toolchain and re-run when it ships.
 
-## 14. Review outcomes (verifier and security-reviewer, 2 of 5 subagents used)
+## 14. Review outcomes (verifier and security-reviewer, round 1)
 Verifier: no failures, A1 to A8 pass with real waits. Security reviewer: no Critical or High.
-- **Fixed:** M4 the dev API container could read `.env` and the CA key and held DDL credentials. Compose now mounts only source and the server cert and key, and the API has no `MIGRATE_DATABASE_URL` (verified inside the container).
-- **Open, recommended next (need your decision):**
-  - M1 hourly send cap counts requests rejected by the 60 s cooldown, so anyone can lock an email out of register and forgot for an hour. Fix: count only issued codes.
-  - M2 per-email login cap locks the real owner out for 15 min. Fix: count failures only, key on email plus IP with a higher per-email ceiling.
-  - M3 unbounded concurrent argon2id (64 MiB each) allows CPU and memory exhaustion. Fix: semaphore with fail-fast 503, container `mem_limit`.
-  - L2 pass `TrustLoopback/LinkLocal/PrivateNet(false)` with `TRUSTED_PROXY_CIDRS`. L4 reject duplicate JSON keys. L5 ASCII-only hostnames in emails, no domain literals. L6 reject Cf/Zl/Zp in display names. L7 reject equal JWT and HMAC secrets, lower the argon2 parameter ceiling. L3 Valkey ACL user for production. L9 `Allow` header on 405, pin the Mailpit tag, `cap_drop` and `no-new-privileges`.
-- **Behaviour to know:** per-IP limits are one global bucket in dev (every request arrives from the Podman gateway IP). Access tokens stay valid up to 15 minutes after a session is revoked until the auth middleware exists. A valid token consumed while Postgres is down is burned.
+
+Fixed after the review, each with a failing test first and a live check on the running stack:
+- **M4** the dev API container could read `.env` and the CA key and held DDL credentials. Compose mounts only source and the server cert and key, and the API has no `MIGRATE_DATABASE_URL`.
+- **M1** the hourly send cap counted requests the resend cooldown refused, so anyone could lock an email out. Now: per-IP budget, then the cooldown (refusals cost nothing more), then a tight budget per (email, IP) of 5 per hour, then a per-email ceiling of 30 per hour. Live: 1 real send plus 10 cooldown refusals leaves the (email, IP) counter at 1.
+- **M2** 10 wrong passwords locked the real owner out for 15 minutes. Now the tight budget is per (email, IP) (10 per 15 minutes) with a per-email ceiling of 50. Unit tests prove an attacker IP cannot block the owner from another IP and that the ceiling still bounds distributed guessing.
+- **M3** unbounded concurrent argon2id. Now a semaphore (`AUTH_ARGON2_CONCURRENCY`, default 4, 64 MiB each) with a 2 s wait, then `503 unavailable` (fail closed, the check is never skipped), plus `mem_limit: 1g`. Live: 40 parallel logins gave 35 normal 401 and 5 fast 503, max 2.3 s (before: all 40 slow, up to 18 s).
+- **L2** Echo no longer trusts loopback, link-local or private ranges for `X-Forwarded-For` unless listed in `TRUSTED_PROXY_CIDRS`.
+- **L4** duplicate JSON keys are rejected (`400 validation_failed`), case-insensitive, at any depth.
+- **L5** emails are strict ASCII: no domain literals, quoted local parts, non-ASCII, dot rules, label rules, 64 character local part.
+- **L6** display names reject control, line and paragraph separators, private-use and bidirectional or invisible controls.
+- **L7** `AUTH_JWT_SECRET` and `AUTH_HMAC_SECRET` must differ and placeholder text anywhere in a secret is refused. The argon2 verifier refuses stored parameters above twice our own.
+- **L9** 405 sends `Allow`. Mailpit pinned to `v1.34.1`. `cap_drop: ALL` and `no-new-privileges` on every container.
+- **Found while verifying:** the two new limits were not copied into the use case in `main.go`, so they were silently off. Fixed, and `usecase.New` now panics at startup if any rate rule is unset (test `TestNewRefusesAnUnsetRateLimitRule`).
+
+### Round 2 (security re-review, then fixes)
+Found by the second review and fixed, each with a test and a live check:
+- **M-A** the per-email verify limit let one IP block an email's verification. Now per (email, IP) 8 per 10 min plus a per-email ceiling of 40. Live: the 9th attempt from one IP is 429, and a unit test proves another IP is unaffected. (Five wrong codes still lock a code by design, A3, and Resend recovers.)
+- **M-B** a busy hasher burned the single-use token because it was consumed before hashing. Now hash first, consume second (tests for register and reset).
+- **M-C** the cooldown read raced with the budget counters (6 parallel requests drained the hourly budget, `Retry-After` about 3473 s). Now all three send budgets are peeked read-only, `OTP.Issue` claims the cooldown atomically, and counters are charged only after a code was really issued. Live: 6 parallel requests give 1 sent mail, counters 1/1/1, follow-up `Retry-After` 60 s.
+- **L-3** duplicate keys now fold like `encoding/json` (simple case folding), so `pa\u017Fsword` and the Kelvin sign are caught.
+- **L-4** display names: all Cf characters, fillers, noncharacters and blank-only names are refused, zero width space is allowed only between visible characters (Burmese), at least one letter, number or mark. NFC normalisation is not done (needs `golang.org/x/text`, not approved).
+- **L-5** `OPTIONS` answers `405 method_not_allowed` in the envelope with `Allow` (no bare 204).
+- **L-6** compose now forwards `AUTH_ARGON2_CONCURRENCY`, `AUTH_RL_*` and `TRUSTED_PROXY_CIDRS`. Concurrency is capped at 8.
+- **L-7** stored argon2 parameters have fixed absolute ceilings (256 MiB, t 10, p 8), so lowering the tuning later cannot lock users out.
+- **Found while verifying live:** the new `Peek` used a plain `GET`, and `valkey-go` retries read-only commands until the deadline, so with Valkey down `register/start` and `password/forgot` hung 30 s and reset the stream. `Peek` is now a Lua script. Live, timed: every endpoint answers `503 unavailable` in under 50 ms with Valkey down and with Postgres down, and recovers. Keep this as a manual check for every new Valkey call (a Go test cannot stop the server).
+- The verifier also fixed 7 imprecise statements in the mobile guide (health envelope, send_ip counting, verify and token limits, the already-registered email, field codes, 503 meaning, token burn).
+
+Open decisions from round 2: IPv6 clients get one bucket per address, so per-IP limits could aggregate on /64 (L-1). A global in-flight login cap and `Retry-After` on the hasher 503 (L-2). `%` in the local part of an email is accepted (L-8). Multi-hop proxies need every hop in `TRUSTED_PROXY_CIDRS` (L-9). Argon2 cost is paid even for unknown tokens at `register/complete` (bounded by the 60 per 10 min per IP limit).
+
+Still open:
+- L3 Valkey uses the default user (ACL user for production). L8 strict refresh reuse with no grace (decision, see CONSTITUTION 11 item 5). L10 Lua compare is not constant-time (not exploitable).
+- Per-IP limits are one global bucket in rootless Podman dev (every request arrives from the gateway IP). `AUTH_RL_SEND_IP` counts requests the cooldown refuses, so one IP is capped at 20 code requests per hour.
+- Access tokens stay valid up to 15 minutes after revocation until the auth middleware exists.
+- govulncheck: GO-2026-7038 and GO-2026-7052 in the Go 1.27.4 standard library, fixed in 1.27.5 (not in the image yet).
