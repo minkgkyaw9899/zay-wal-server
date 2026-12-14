@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func env(over map[string]string) func(string) string {
@@ -112,5 +113,34 @@ func TestNewLimitDefaults(t *testing.T) {
 func TestArgon2ConcurrencyHasAnUpperBound(t *testing.T) {
 	if _, err := Load(env(map[string]string{"AUTH_ARGON2_CONCURRENCY": "1000"})); err == nil {
 		t.Fatal("a value that would exceed the container memory was accepted")
+	}
+}
+
+func TestSpacesDefaultsFromSpec(t *testing.T) {
+	c, err := Load(env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := c.Spaces
+	if s.MaxPerUser != 50 || s.DefaultTimezone != "Asia/Yangon" {
+		t.Fatalf("%+v", s)
+	}
+	l := s.Limits
+	if l.SpaceCreate != (RateRule{20, time.Hour}) || l.InviteCreate != (RateRule{30, time.Hour}) ||
+		l.JoinUser != (RateRule{20, 10 * time.Minute}) || l.JoinIP != (RateRule{60, 10 * time.Minute}) {
+		t.Fatalf("limits %+v", l)
+	}
+}
+
+func TestSpacesSettingsFailFast(t *testing.T) {
+	for name, over := range map[string]map[string]string{
+		"unknown timezone": {"SPACES_DEFAULT_TIMEZONE": "Mars/Olympus"},
+		"Local timezone":   {"SPACES_DEFAULT_TIMEZONE": "Local"},
+		"limit too high":   {"SPACES_MAX_PER_USER": "5000"},
+		"not a number":     {"SPACES_RL_JOIN_USER_MAX": "many"},
+	} {
+		if _, err := Load(env(over)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

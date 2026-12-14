@@ -82,3 +82,19 @@ lsof -nP -iTCP:8443 -sTCP:LISTEN     # must show 127.0.0.1:8443
 ```
 Remove the profile from the phone (Settings > General > VPN & Device Management) when you stop testing, because that CA is trusted for every site on that phone.
 
+
+## 7. Seed data and reading codes (dev only)
+
+**Seed.** `make migrate-up && make seed` inserts fake accounts and spaces. It is idempotent (run it again any time), refuses any `APP_ENV` but `local`, and is not in the prod image. Password for every seeded account: `SEED_PASSWORD` (default `Demo-Pass-1234`, dev only). Login is email plus password, no code needed.
+
+| Email | Spaces |
+|---|---|
+| `demo@example.com` | owner of Our House, editor in Trip to Hanoi |
+| `aye@example.com` | editor in Our House, owner of Solo |
+| `minh@example.com` | editor in Our House, owner of Trip to Hanoi |
+| `viewer@example.com` | viewer in Our House |
+| `empty@example.com` | none (empty state) |
+
+Fresh start: `make migrate-reset && make migrate-up && make seed`. Seeded accounts and the LAN mode (section 6) together expose a known password to the Wi-Fi, so do not leave `make up-lan` running on a shared network.
+
+**Reading a code (people and agents).** Mailpit is the dev mail sink. After a register or reset request, run `make mail-code EMAIL=newperson@example.com` (needs `curl` and `jq`), or open http://127.0.0.1:8025. The script prints the newest 6 digit code for that address, exit 1 if none. Per-email limits apply (section 5): a 429 means wait, it is not a seed bug.

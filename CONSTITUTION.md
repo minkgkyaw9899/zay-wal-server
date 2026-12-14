@@ -56,6 +56,7 @@ Dev uses Podman (`podman compose`) and Alpine images.
 - Tests use `testing` only. Use cases are tested with in-memory fakes and an injected clock. Each acceptance scenario has a test whose name cites its number. **DEFAULT:** the clients have no tests, the server does because it is the authority.
 - Done means: build, vet, fmt, tests pass with real output pasted, plus a manual run against the running stack for anything that touches HTTP.
 - Review passes are in `REVIEW.md`. Money and permission code is always human-reviewed.
+- Branches: work on a feature branch and open the PR into `develop`, never straight into `main`. `main` only receives PRs from `develop` (release). Base a new branch on the current `develop`, so the PR carries only its own commits. This applies to `zaywal-docs` too.
 - Write plainly. No em dashes anywhere.
 
 ## 10. Open decisions

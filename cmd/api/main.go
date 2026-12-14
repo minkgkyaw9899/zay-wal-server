@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // embedded zone database: no tzdata package needed in Alpine images
 
 	"github.com/labstack/echo/v5"
 
@@ -20,6 +21,10 @@ import (
 	authpg "github.com/minkgkyaw9899/zay-wal-server/internal/features/auth/adapter/postgres"
 	authvk "github.com/minkgkyaw9899/zay-wal-server/internal/features/auth/adapter/valkey"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/features/auth/usecase"
+	spacescrypto "github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/adapter/crypto"
+	spaceshttp "github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/adapter/http"
+	spacespg "github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/adapter/postgres"
+	spacesuc "github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/usecase"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/platform/clock"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/platform/config"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/platform/httpx"
@@ -114,7 +119,18 @@ func run() error {
 		}
 		return httpx.OK(c, http.StatusOK, map[string]string{"status": "ready"})
 	})
-	authhttp.New(svc).Register(e)
+	authH := authhttp.New(svc)
+	authH.Register(e)
+	sl := cfg.Spaces.Limits
+	srule := func(r config.RateRule) spacesuc.Rule { return spacesuc.Rule{Max: r.Max, Window: r.Window} }
+	spaceSvc := spacesuc.New(spacesuc.Deps{
+		Store: spacespg.New(db), Limiter: store, Secrets: spacescrypto.New(), Clock: clock.System{},
+	}, spacesuc.Config{
+		MaxPerUser: cfg.Spaces.MaxPerUser, DefaultTimezone: cfg.Spaces.DefaultTimezone,
+		Limits: spacesuc.Limits{SpaceCreate: srule(sl.SpaceCreate), InviteCreate: srule(sl.InviteCreate),
+			JoinUser: srule(sl.JoinUser), JoinIP: srule(sl.JoinIP)},
+	})
+	spaceshttp.New(spaceSvc).Register(e, authH.RequireAuth())
 	registerTestHooks(e) // no-op unless built with -tags panichook (dev only)
 
 	sc := echo.StartConfig{

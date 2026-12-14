@@ -158,6 +158,7 @@ type memToken struct {
 type memStore struct {
 	users    map[string]domain.User // by email
 	byID     map[string]domain.User
+	down     bool
 	sessions map[string]*memSession
 	tokens   map[string]*memToken
 	seq      int
@@ -248,6 +249,14 @@ func (f fakeSessions) Rotate(_ context.Context, oldH, newH []byte, newExp, now t
 	return port.RotateResult{Outcome: port.Rotated, UserID: f.sessions[t.session].user, SessionID: t.session}, nil
 }
 
+func (f fakeSessions) IsActive(_ context.Context, sid, uid string) (bool, error) {
+	if f.down {
+		return false, domain.Unavailable(fmt.Errorf("postgres down"))
+	}
+	ss, ok := f.sessions[sid]
+	return ok && ss.user == uid && !ss.revoked, nil
+}
+
 func (f fakeSessions) RevokeByTokenHash(_ context.Context, h []byte, _ time.Time) error {
 	if t, ok := f.tokens[string(h)]; ok {
 		f.revokeFamily(t.session)
@@ -306,6 +315,19 @@ func (f *fakeHasher) DummyCompare(context.Context, string) error {
 }
 
 type fakeIssuer struct{}
+
+// Verify understands "access-<uid>-<sid>", "expired" and anything else is invalid.
+func (fakeIssuer) Verify(tok string, _ time.Time) (port.AccessClaims, error) {
+	if tok == "expired" {
+		return port.AccessClaims{}, port.ErrAccessExpired
+	}
+	rest, ok := strings.CutPrefix(tok, "access-")
+	i := strings.LastIndex(rest, "-sess-")
+	if !ok || i < 0 {
+		return port.AccessClaims{}, port.ErrAccessInvalid
+	}
+	return port.AccessClaims{UserID: rest[:i], SessionID: rest[i+1:]}, nil
+}
 
 func (fakeIssuer) Issue(uid, sid string, _ time.Time) (string, time.Duration, error) {
 	return "access-" + uid + "-" + sid, 15 * time.Minute, nil

@@ -47,7 +47,9 @@ var (
 	ErrVerificationExpired = &Error{Code: CodeTokenExpired, Gone: true}
 	// ErrRefreshExpired: refresh token past its lifetime (401).
 	ErrRefreshExpired = &Error{Code: CodeTokenExpired}
-	ErrConflict       = &Error{Code: CodeConflict}
+	// ErrAccessExpired: access token past its lifetime (401), the client refreshes once and retries.
+	ErrAccessExpired = &Error{Code: CodeTokenExpired}
+	ErrConflict      = &Error{Code: CodeConflict}
 
 	// Repository sentinels, not shown to clients.
 	ErrUserNotFound = errors.New("user not found")

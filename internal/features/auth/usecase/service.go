@@ -4,6 +4,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/minkgkyaw9899/zay-wal-server/internal/features/auth/domain"
@@ -358,6 +359,33 @@ func (s *Service) newSession(ctx context.Context, user domain.User) (Session, er
 		return Session{}, err
 	}
 	return Session{AccessToken: access, RefreshToken: refresh, ExpiresIn: int(ttl.Seconds()), User: user}, nil
+}
+
+// ---- Access token (used by the auth middleware of every protected route) ----
+
+// Authenticate validates an Authorization header value and returns the user id.
+// Missing or malformed gives token_invalid, an expired token gives token_expired (401),
+// a revoked session gives token_invalid, a database failure gives unavailable (never skipped).
+func (s *Service) Authenticate(ctx context.Context, authorization string) (string, error) {
+	const prefix = "Bearer "
+	if len(authorization) <= len(prefix) || !strings.EqualFold(authorization[:len(prefix)], prefix) {
+		return "", domain.ErrTokenInvalid
+	}
+	claims, err := s.Issuer.Verify(strings.TrimSpace(authorization[len(prefix):]), s.Clock.Now())
+	switch {
+	case errors.Is(err, port.ErrAccessExpired):
+		return "", domain.ErrAccessExpired
+	case err != nil:
+		return "", domain.ErrTokenInvalid
+	}
+	active, err := s.Sessions.IsActive(ctx, claims.SessionID, claims.UserID)
+	if err != nil {
+		return "", err
+	}
+	if !active {
+		return "", domain.ErrTokenInvalid
+	}
+	return claims.UserID, nil
 }
 
 // ---- Password reset ----

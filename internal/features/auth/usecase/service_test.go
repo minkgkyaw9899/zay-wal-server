@@ -587,3 +587,71 @@ func TestMC_OverBudgetDoesNotIssueOrInvalidate(t *testing.T) {
 		t.Fatalf("the earlier code was invalidated by a refused request: %v", err)
 	}
 }
+
+// ---- access token middleware (M1 to M7) ----
+
+func TestM1_MissingOrEmptyHeader(t *testing.T) {
+	h := newHarness()
+	for _, v := range []string{"", "Bearer", "Bearer ", "Basic abc"} {
+		_, err := h.svc.Authenticate(ctx, v)
+		de := wantCode(t, err, domain.CodeTokenInvalid)
+		if de.Gone {
+			t.Fatal("must be 401")
+		}
+	}
+}
+
+func TestM2_MalformedToken(t *testing.T) {
+	h := newHarness()
+	_, err := h.svc.Authenticate(ctx, "Bearer not-a-token")
+	wantCode(t, err, domain.CodeTokenInvalid)
+}
+
+func TestM3_ExpiredToken(t *testing.T) {
+	h := newHarness()
+	_, err := h.svc.Authenticate(ctx, "Bearer expired")
+	de := wantCode(t, err, domain.CodeTokenExpired)
+	if de.Gone {
+		t.Fatal("an expired access token is 401, not 410")
+	}
+}
+
+func TestM4_RevokedSession(t *testing.T) {
+	h := newHarness()
+	s := register(t, h, demo, "correct horse battery 9")
+	if _, err := h.svc.Authenticate(ctx, "Bearer "+s.AccessToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.Logout(ctx, s.RefreshToken, meta); err != nil {
+		t.Fatal(err)
+	}
+	_, err := h.svc.Authenticate(ctx, "Bearer "+s.AccessToken)
+	wantCode(t, err, domain.CodeTokenInvalid)
+}
+
+func TestM5_ValidTokenGivesUserID(t *testing.T) {
+	h := newHarness()
+	s := register(t, h, demo, "correct horse battery 9")
+	uid, err := h.svc.Authenticate(ctx, "bearer "+s.AccessToken) // scheme is case-insensitive
+	if err != nil || uid != s.User.ID {
+		t.Fatalf("uid=%q err=%v", uid, err)
+	}
+}
+
+func TestM6_PostgresDownIs503NotSkipped(t *testing.T) {
+	h := newHarness()
+	s := register(t, h, demo, "correct horse battery 9")
+	h.store.down = true
+	_, err := h.svc.Authenticate(ctx, "Bearer "+s.AccessToken)
+	wantCode(t, err, domain.CodeUnavailable)
+}
+
+func TestM7_TokenOfAnotherUsersSession(t *testing.T) {
+	h := newHarness()
+	a := register(t, h, demo, "correct horse battery 9")
+	// right session id, wrong user id
+	_, err := h.svc.Authenticate(ctx, "Bearer access-someone-else-"+sessionOf(a.AccessToken))
+	wantCode(t, err, domain.CodeTokenInvalid)
+}
+
+func sessionOf(access string) string { return access[len(access)-len("sess-1"):] }
