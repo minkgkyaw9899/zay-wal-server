@@ -134,3 +134,30 @@ func TestIntegration_ExpiredAndUnknownAndLogoutAndReset(t *testing.T) {
 		t.Fatalf("want ErrUserNotFound, got %v", err)
 	}
 }
+
+// M4 on the real schema: IsActive is true for the owner of a live session only.
+func TestIntegration_SessionIsActive(t *testing.T) {
+	u, s, uid := setup(t)
+	ctx, now := context.Background(), time.Now().UTC()
+	h := hash("active")
+	sid, err := s.Create(ctx, uid, h, now.Add(time.Hour), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := u.Create(ctx, port.NewUser{Email: "other-" + time.Now().Format("150405.000000") + "@example.com", DisplayName: "O", PasswordHash: "x", Language: domain.LangEn}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.IsActive(ctx, sid, uid); err != nil || !ok {
+		t.Fatalf("live session: %v %v", ok, err)
+	}
+	if ok, err := s.IsActive(ctx, sid, other.ID); err != nil || ok {
+		t.Fatalf("another user's id must not match: %v %v", ok, err)
+	}
+	if err := s.RevokeByTokenHash(ctx, h, now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.IsActive(ctx, sid, uid); err != nil || ok {
+		t.Fatalf("revoked session: %v %v", ok, err)
+	}
+}

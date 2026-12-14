@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/minkgkyaw9899/zay-wal-server/internal/features/auth/domain"
+	"github.com/minkgkyaw9899/zay-wal-server/internal/features/auth/port"
 )
 
 func TestArgon2idRoundTrip(t *testing.T) {
@@ -39,23 +40,41 @@ func TestArgon2idRoundTrip(t *testing.T) {
 func TestJWTIssueVerify(t *testing.T) {
 	j := NewJWT(strings.Repeat("k", 32), 15*time.Minute)
 	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
-	tok, ttl, err := j.Issue("user-1", "sess-1", now)
+	tok, ttl, err := j.Issue("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", now)
 	if err != nil || ttl != 15*time.Minute {
 		t.Fatal(err)
 	}
 	c, err := j.Verify(tok, now.Add(14*time.Minute))
-	if err != nil || c.UserID != "user-1" || c.SessionID != "sess-1" {
+	if err != nil || c.UserID != "00000000-0000-4000-8000-000000000001" || c.SessionID != "00000000-0000-4000-8000-000000000002" {
 		t.Fatalf("%+v %v", c, err)
 	}
-	if _, err := j.Verify(tok, now.Add(15*time.Minute+time.Second)); err == nil {
-		t.Fatal("expired token accepted")
+	if _, err := j.Verify(tok, now.Add(15*time.Minute+time.Second)); !errors.Is(err, port.ErrAccessExpired) {
+		t.Fatalf("expired token: %v", err)
 	}
 	other := NewJWT(strings.Repeat("z", 32), time.Minute)
-	if _, err := other.Verify(tok, now); err == nil {
-		t.Fatal("token signed with another key accepted")
+	if _, err := other.Verify(tok, now); !errors.Is(err, port.ErrAccessInvalid) {
+		t.Fatalf("token signed with another key: %v", err)
 	}
-	if _, err := j.Verify("a.b.c", now); err == nil {
-		t.Fatal("garbage accepted")
+	// An expired token signed with another key is invalid, never "expired" (no refresh hint for forgeries).
+	if _, err := other.Verify(tok, now.Add(time.Hour)); !errors.Is(err, port.ErrAccessInvalid) {
+		t.Fatalf("forged and expired: %v", err)
+	}
+	if _, err := j.Verify("a.b.c", now); !errors.Is(err, port.ErrAccessInvalid) {
+		t.Fatalf("garbage: %v", err)
+	}
+}
+
+func TestJWTRejectsNonUUIDClaims(t *testing.T) {
+	j := NewJWT(strings.Repeat("k", 32), 15*time.Minute)
+	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	for _, c := range [][2]string{{"user-1", "00000000-0000-4000-8000-000000000002"}, {"00000000-0000-4000-8000-000000000001", "sess-1"}, {"", ""}} {
+		tok, _, err := j.Issue(c[0], c[1], now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := j.Verify(tok, now); !errors.Is(err, port.ErrAccessInvalid) {
+			t.Fatalf("%q %q: %v", c[0], c[1], err)
+		}
 	}
 }
 

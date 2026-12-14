@@ -49,6 +49,8 @@ type SessionRepo interface {
 	Rotate(ctx context.Context, oldHash, newHash []byte, newExpires, now time.Time) (RotateResult, error)
 	// RevokeByTokenHash revokes the session family of the token. Unknown tokens are not an error.
 	RevokeByTokenHash(ctx context.Context, hash []byte, now time.Time) error
+	// IsActive reports whether the session exists, belongs to the user and is not revoked.
+	IsActive(ctx context.Context, sessionID, userID string) (bool, error)
 }
 
 type VerifyStatus int
@@ -88,8 +90,19 @@ type RateLimiter interface {
 	Peek(ctx context.Context, scope, subject string, max int, window time.Duration) (retryAfter time.Duration, err error)
 }
 
+// AccessClaims are the verified claims of an access token.
+type AccessClaims struct{ UserID, SessionID string }
+
+// Verify results. Anything that is not an expired but otherwise valid token is ErrAccessInvalid.
+var (
+	ErrAccessExpired = errors.New("access token expired")
+	ErrAccessInvalid = errors.New("access token invalid")
+)
+
 type TokenIssuer interface {
 	Issue(userID, sessionID string, now time.Time) (token string, expiresIn time.Duration, err error)
+	// Verify returns ErrAccessExpired or ErrAccessInvalid.
+	Verify(token string, now time.Time) (AccessClaims, error)
 }
 
 // ErrBusy means the hasher has no free slot. Callers fail closed (503), never skip the check.

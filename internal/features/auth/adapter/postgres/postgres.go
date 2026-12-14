@@ -225,3 +225,16 @@ func (r *Sessions) RevokeByTokenHash(ctx context.Context, hash []byte, now time.
 		   AND id = (SELECT session_id FROM refresh_tokens WHERE token_hash = $1)`, hash, now)
 	return wrap("revoke session", err)
 }
+
+// IsActive is one primary-key lookup. The user id is part of the match so a token can never
+// be paired with another user's session.
+func (r *Sessions) IsActive(ctx context.Context, sessionID, userID string) (bool, error) {
+	var ok bool
+	err := r.db.GetContext(ctx, &ok,
+		`SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1::uuid AND user_id = $2::uuid AND revoked_at IS NULL)`,
+		sessionID, userID)
+	if err != nil {
+		return false, wrap("session active", err)
+	}
+	return ok, nil
+}

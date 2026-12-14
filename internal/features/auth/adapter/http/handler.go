@@ -207,3 +207,18 @@ func (h *Handler) logout(c *echo.Context) error {
 	}
 	return httpx.OK(c, nethttp.StatusOK, struct{}{})
 }
+
+// RequireAuth is the middleware for protected routes. It validates the access token and the
+// session, then puts the user id in the request context (httpx.UserID).
+func (h *Handler) RequireAuth() echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			uid, err := h.svc.Authenticate(c.Request().Context(), c.Request().Header.Get("Authorization"))
+			if err != nil {
+				return mapError(err)
+			}
+			httpx.SetUserID(c, uid)
+			return next(c)
+		}
+	}
+}

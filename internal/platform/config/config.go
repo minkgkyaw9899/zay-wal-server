@@ -36,6 +36,11 @@ type Config struct {
 		Port                                    int
 		Allowlist                               []string // empty means no restriction
 	}
+	Spaces struct {
+		MaxPerUser      int
+		DefaultTimezone string
+		Limits          struct{ SpaceCreate, InviteCreate, JoinUser, JoinIP RateRule }
+	}
 	Auth struct {
 		JWTSecret, HMACSecret  string
 		OTPTTL, OTPResendAfter time.Duration
@@ -247,6 +252,20 @@ func Load(get func(string) string) (Config, error) {
 	lim.LoginEmail = l.rule("AUTH_RL_LOGIN_EMAIL", 50, 15*time.Minute)
 	lim.LoginIP = l.rule("AUTH_RL_LOGIN_IP", 60, 15*time.Minute)
 	lim.TokenIP = l.rule("AUTH_RL_TOKEN_IP", 60, 10*time.Minute)
+
+	sp := &c.Spaces
+	sp.MaxPerUser = l.integer("SPACES_MAX_PER_USER", 50)
+	if sp.MaxPerUser < 1 || sp.MaxPerUser > 1000 {
+		l.bad("SPACES_MAX_PER_USER must be between 1 and 1000")
+	}
+	sp.DefaultTimezone = l.str("SPACES_DEFAULT_TIMEZONE", "Asia/Yangon")
+	if _, err := time.LoadLocation(sp.DefaultTimezone); err != nil || sp.DefaultTimezone == "Local" {
+		l.bad("SPACES_DEFAULT_TIMEZONE must be an IANA time zone name")
+	}
+	sp.Limits.SpaceCreate = l.rule("SPACES_RL_CREATE", 20, time.Hour)
+	sp.Limits.InviteCreate = l.rule("SPACES_RL_INVITE", 30, time.Hour)
+	sp.Limits.JoinUser = l.rule("SPACES_RL_JOIN_USER", 20, 10*time.Minute)
+	sp.Limits.JoinIP = l.rule("SPACES_RL_JOIN_IP", 60, 10*time.Minute)
 
 	if len(l.errs) > 0 {
 		return Config{}, fmt.Errorf("invalid configuration: %w", errors.Join(l.errs...))

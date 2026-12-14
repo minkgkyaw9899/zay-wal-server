@@ -10,7 +10,19 @@ import (
 	"github.com/labstack/echo/v5"
 )
 
-const requestIDKey = "requestId"
+const (
+	requestIDKey = "requestId"
+	userIDKey    = "userId"
+)
+
+// SetUserID stores the authenticated user id for the rest of the request.
+func SetUserID(c *echo.Context, id string) { c.Set(userIDKey, id) }
+
+// UserID returns the authenticated user id, or "" on a route without the auth middleware.
+func UserID(c *echo.Context) string {
+	v, _ := c.Get(userIDKey).(string)
+	return v
+}
 
 // APIError is an error that already knows its envelope form.
 type APIError struct {
