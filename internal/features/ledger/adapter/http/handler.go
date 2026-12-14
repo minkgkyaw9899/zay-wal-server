@@ -27,6 +27,15 @@ func (h *Handler) Register(e *echo.Echo, auth echo.MiddlewareFunc) {
 	e.POST(base+"/topups", h.recordTopUp, auth)
 	e.POST(base+"/days/:date/attendance", h.setAttendance, auth)
 	e.GET(base+"/activity", h.activity, auth)
+	// Reads: any active member, no write limit (each is bounded by the database and a 5 s deadline).
+	e.GET(base+"/summary", h.summary, auth)
+	e.GET(base+"/members", h.members, auth)
+	e.GET(base+"/expenses", h.expenses, auth)
+	e.GET(base+"/topups", h.topUps, auth)
+	e.GET(base+"/days", h.days, auth)
+	e.GET(base+"/days/:date", h.day, auth)
+	e.GET(base+"/history", h.history, auth)
+	e.POST(base+"/reset", h.reset, auth)
 }
 
 // ---- request DTOs. Fields are plain types: the use case owns validation and answers fields maps. ----
@@ -322,4 +331,150 @@ func (h *Handler) activity(c *echo.Context) error {
 		return mapError(err)
 	}
 	return httpx.OK(c, nethttp.StatusOK, toActivity(r))
+}
+
+// ---- reads (step 4) ----
+
+func (h *Handler) summary(c *echo.Context) error {
+	r, err := h.svc.Summary(c.Request().Context(), httpx.UserID(c), c.Param("id"), c.QueryParam("month"))
+	if err != nil {
+		return mapError(err)
+	}
+	return httpx.OK(c, nethttp.StatusOK, toSummary(r))
+}
+
+type memberResp struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"displayName"`
+	Role        string `json:"role"`
+	IsMe        bool   `json:"isMe"`
+	Share       int64  `json:"share"`
+	MonthShare  int64  `json:"monthShare"`
+	PaidIn      int64  `json:"paidIn"`
+	Balance     int64  `json:"balance"`
+}
+
+func (h *Handler) members(c *echo.Context) error {
+	r, err := h.svc.Members(c.Request().Context(), httpx.UserID(c), c.Param("id"), c.QueryParam("month"))
+	if err != nil {
+		return mapError(err)
+	}
+	items := make([]memberResp, 0, len(r))
+	for _, m := range r {
+		items = append(items, memberResp{ID: m.ID, DisplayName: m.DisplayName, Role: m.Role, IsMe: m.IsMe, Share: m.Share,
+			MonthShare: m.MonthShare, PaidIn: m.PaidIn, Balance: m.Balance})
+	}
+	return httpx.OK(c, nethttp.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) expenses(c *echo.Context) error {
+	r, err := h.svc.Expenses(c.Request().Context(), httpx.UserID(c), c.Param("id"), c.QueryParam("date"))
+	if err != nil {
+		return mapError(err)
+	}
+	items := make([]expenseResp, 0, len(r))
+	for _, e := range r {
+		items = append(items, toExpense(e))
+	}
+	return httpx.OK(c, nethttp.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) topUps(c *echo.Context) error {
+	r, err := h.svc.TopUps(c.Request().Context(), httpx.UserID(c), c.Param("id"))
+	if err != nil {
+		return mapError(err)
+	}
+	items := make([]topUpResp, 0, len(r))
+	for _, t := range r {
+		items = append(items, topUpResp{ID: t.ID, Member: toPerson(t.Member), Amount: t.Amount, Date: t.Date, RecordedBy: toPerson(t.RecordedBy)})
+	}
+	return httpx.OK(c, nethttp.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) day(c *echo.Context) error {
+	r, err := h.svc.Day(c.Request().Context(), httpx.UserID(c), c.Param("id"), c.Param("date"))
+	if err != nil {
+		return mapError(err)
+	}
+	return httpx.OK(c, nethttp.StatusOK, map[string]any{"day": toDay(r)})
+}
+
+func (h *Handler) days(c *echo.Context) error {
+	r, err := h.svc.Days(c.Request().Context(), httpx.UserID(c), c.Param("id"), c.QueryParam("from"), c.QueryParam("to"), c.QueryParam("payerId"))
+	if err != nil {
+		return mapError(err)
+	}
+	items := make([]dayTotalResp, 0, len(r.Items))
+	for _, d := range r.Items {
+		items = append(items, dayTotalResp{Date: d.Date, Total: d.Total, Count: d.Count})
+	}
+	return httpx.OK(c, nethttp.StatusOK, map[string]any{"items": items, "total": r.Total})
+}
+
+type historyRowResp struct {
+	Key          string `json:"key"`
+	Group        string `json:"group"`
+	StartDate    string `json:"startDate"`
+	EndDate      string `json:"endDate"`
+	Spent        int64  `json:"spent"`
+	TopUps       int64  `json:"topUps"`
+	ExpenseCount int    `json:"expenseCount"`
+}
+
+type historyResp struct {
+	Items      []historyRowResp `json:"items"`
+	NextCursor *string          `json:"nextCursor"`
+	Total      struct {
+		Spent        int64 `json:"spent"`
+		TopUps       int64 `json:"topUps"`
+		ExpenseCount int   `json:"expenseCount"`
+	} `json:"total"`
+	Resets []resetResp `json:"resets"`
+}
+
+func toHistory(r usecase.HistoryResult) historyResp {
+	out := historyResp{Items: make([]historyRowResp, 0, len(r.Items)), Resets: make([]resetResp, 0, len(r.Resets))}
+	for _, it := range r.Items {
+		out.Items = append(out.Items, historyRowResp{Key: it.Key, Group: it.Group, StartDate: it.StartDate, EndDate: it.EndDate,
+			Spent: it.Spent, TopUps: it.TopUps, ExpenseCount: it.ExpenseCount})
+	}
+	if r.NextCursor != "" {
+		out.NextCursor = &r.NextCursor
+	}
+	out.Total.Spent, out.Total.TopUps, out.Total.ExpenseCount = r.Total.Spent, r.Total.TopUps, r.Total.ExpenseCount
+	for _, x := range r.Resets {
+		out.Resets = append(out.Resets, resetResp{Date: x.Date, Left: x.Left, Over: x.Over, Note: x.Note})
+	}
+	return out
+}
+
+func (h *Handler) history(c *echo.Context) error {
+	r, err := h.svc.History(c.Request().Context(), httpx.UserID(c), c.Param("id"), c.QueryParam("from"), c.QueryParam("to"),
+		c.QueryParam("group"), c.QueryParam("cursor"))
+	if err != nil {
+		return mapError(err)
+	}
+	return httpx.OK(c, nethttp.StatusOK, toHistory(r))
+}
+
+// ---- reset (step 5) ----
+
+type resetReq struct {
+	ConfirmName string `json:"confirmName"`
+	Note        string `json:"note" validate:"omitempty,max=2000"`
+}
+
+// reset is POST /v1/spaces/:id/reset, Owner only. 200 { lastReset, summary }.
+func (h *Handler) reset(c *echo.Context) error {
+	var req resetReq
+	if err := httpx.Bind(c, &req); err != nil {
+		return err
+	}
+	r, err := h.svc.Reset(c.Request().Context(), httpx.UserID(c), c.Param("id"), usecase.ResetInput{ConfirmName: req.ConfirmName, Note: req.Note})
+	if err != nil {
+		return mapError(err)
+	}
+	return httpx.OK(c, nethttp.StatusOK, map[string]any{
+		"lastReset": resetResp{Date: r.LastReset.Date, Left: r.LastReset.Left, Over: r.LastReset.Over, Note: r.LastReset.Note},
+		"summary":   toSummary(r.Summary)})
 }

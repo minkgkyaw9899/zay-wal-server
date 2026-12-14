@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -378,5 +379,240 @@ func TestIntegration_TimeoutsFire(t *testing.T) {
 	var de *domain.Error
 	if !errors.As(err, &de) || de.Code != domain.CodeUnavailable || time.Since(start) < 2*time.Second || time.Since(start) > 5*time.Second {
 		t.Fatalf("lock_timeout: err=%v after %v", err, time.Since(start))
+	}
+}
+
+// ---- steps 4 and 5: reads and reset against real Postgres ----
+
+// seedPG records through the real write path where the edit window allows it, and straight into the tables otherwise.
+func (w *world) rawExpense(t *testing.T, seq int64, date string, amount int64, payer string, deleted bool) {
+	t.Helper()
+	if _, err := w.db.ExecContext(ctx, `INSERT INTO expenses (id, space_id, seq, amount, funding_source, payer_id, expense_date, version, created_by, created_at, updated_by, updated_at, deleted_at)
+		VALUES ($1::uuid, $2::uuid, $3, $4, 'FUND', $5::uuid, $6::date, 1, $5::uuid, now(), $5::uuid, now(), CASE WHEN $7::boolean THEN now() END)`,
+		uuid4(), w.space, seq, amount, payer, date, deleted); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (w *world) rawTopUp(t *testing.T, seq int64, date string, amount int64, member string) {
+	t.Helper()
+	if _, err := w.db.ExecContext(ctx, `INSERT INTO topups (id, space_id, seq, member_id, amount, topup_date, recorded_by, created_at)
+		VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6::date, $7::uuid, now())`, uuid4(), w.space, seq, member, amount, date, w.owner); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// L29, 17.26, R-HIST-1 to 4: SQL grouping by week, month and year over a range, deleted expenses left out, rows
+// clipped to the range and adding up to the total, a week spanning two months is one Weeks row.
+func TestIntegration_HistoryGroupsInSQL(t *testing.T) {
+	w := newWorld(t)
+	w.rawExpense(t, 1, "2026-10-31", 99999, w.owner, false) // before the range
+	w.rawExpense(t, 2, "2026-11-02", 1000, w.editor, false) // Monday
+	w.rawExpense(t, 3, "2026-11-30", 2000, w.editor, false) // Monday, last day of November
+	w.rawExpense(t, 4, "2026-12-01", 4000, w.owner, false)
+	w.rawExpense(t, 5, "2026-12-14", 8000, w.owner, false)
+	w.rawExpense(t, 6, "2026-12-03", 555, w.owner, true) // deleted: never counted
+	w.rawTopUp(t, 7, "2026-11-05", 50000, w.editor)
+	w.rawTopUp(t, 8, "2026-12-02", 7000, w.owner)
+	w.rawTopUp(t, 9, "2026-10-01", 123, w.owner) // before the range
+	months, err := w.svc.History(ctx, w.view, w.space, "2026-11-01", "2026-12-14", "month", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if months.Total.Spent != 15000 || months.Total.TopUps != 57000 || months.Total.ExpenseCount != 4 || len(months.Items) != 2 ||
+		months.Items[0].Key != "2026-12" || months.Items[0].EndDate != "2026-12-14" || months.Items[0].Spent != 12000 || months.Items[1].Spent != 3000 {
+		t.Fatalf("%+v", months)
+	}
+	weeks, err := w.svc.History(ctx, w.view, w.space, "2026-11-01", "2026-12-14", "week", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sum, tops int64
+	for _, r := range weeks.Items {
+		sum, tops = sum+r.Spent, tops+r.TopUps
+	}
+	if len(weeks.Items) != 3 || sum != 15000 || tops != 57000 || weeks.Items[1].Key != "2026-11-30" || weeks.Items[1].EndDate != "2026-12-06" || weeks.Items[1].Spent != 6000 {
+		t.Fatalf("%+v", weeks)
+	}
+	clipped, _ := w.svc.History(ctx, w.view, w.space, "2026-11-04", "2026-12-14", "week", "")
+	if last := clipped.Items[len(clipped.Items)-1]; last.Key != "2026-11-02" || last.StartDate != "2026-11-04" || last.Spent != 0 || last.TopUps != 50000 {
+		t.Fatalf("%+v", last)
+	}
+	years, _ := w.svc.History(ctx, w.view, w.space, "2026-11-01", "2026-12-14", "year", "")
+	if len(years.Items) != 1 || years.Items[0].Key != "2026" || years.Items[0].Spent != 15000 {
+		t.Fatalf("%+v", years)
+	}
+	// Days: zeros included, payer filter touches totals only, deleted not counted.
+	d, err := w.svc.Days(ctx, w.view, w.space, "2026-12-01", "2026-12-04", "")
+	if err != nil || len(d.Items) != 4 || d.Total != 4000 || d.Items[0].Date != "2026-12-04" || d.Items[3].Total != 4000 || d.Items[1].Count != 0 {
+		t.Fatalf("%+v %v", d, err)
+	}
+	f, _ := w.svc.Days(ctx, w.view, w.space, "2026-11-01", "2026-12-14", w.editor)
+	if f.Total != 3000 || len(f.Items) != 44 {
+		t.Fatalf("%+v", f)
+	}
+	// Paging over real rows: 25 weeks, 20 then 5, no overlap, last page has no cursor.
+	for i := int64(0); i < 25; i++ {
+		date, _ := domain.ParseDay("2025-06-02")
+		w.rawExpense(t, 20+i, (date + domain.Day(7*i)).String(), 10, w.owner, false)
+	}
+	p1, err := w.svc.History(ctx, w.view, w.space, "2025-06-01", "2025-12-31", "week", "")
+	if err != nil || len(p1.Items) != 20 || p1.NextCursor == "" {
+		t.Fatalf("%+v %v", p1, err)
+	}
+	p2, err := w.svc.History(ctx, w.view, w.space, "2025-06-01", "2025-12-31", "week", p1.NextCursor)
+	if err != nil || len(p2.Items) != 5 || p2.NextCursor != "" || p2.Items[0].Key >= p1.Items[19].Key {
+		t.Fatalf("%+v %v", p2, err)
+	}
+}
+
+// 6.6: GET days/{date}, expenses, topups, members and summary read the same ledger the writes produced.
+func TestIntegration_ReadsMatchWrites(t *testing.T) {
+	w := newWorld(t)
+	if _, err := w.svc.RecordTopUp(ctx, w.owner, w.space, usecase.TopUpInput{MemberID: w.editor, Amount: 100000, Date: "2026-12-10"}); err != nil {
+		t.Fatal(err)
+	}
+	e1, _ := w.svc.CreateExpense(ctx, w.editor, w.space, usecase.ExpenseInput{Amount: 60000, Date: "2026-12-12", Note: "Rice", PayerID: w.editor})
+	e2, _ := w.svc.CreateExpense(ctx, w.owner, w.space, usecase.ExpenseInput{Amount: 20000, Date: "2026-12-12"})
+	x, _ := w.svc.CreateExpense(ctx, w.owner, w.space, usecase.ExpenseInput{Amount: 5, Date: "2026-12-12"})
+	if _, err := w.svc.DeleteExpense(ctx, w.owner, w.space, x.Expense.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	att, err := w.svc.SetAttendance(ctx, w.owner, w.space, "2026-12-12", w.view, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := w.svc.Expenses(ctx, w.view, w.space, "2026-12-12")
+	if err != nil || len(list) != 2 || list[0].ID != e1.Expense.ID || list[1].ID != e2.Expense.ID || list[0].Note != "Rice" || list[0].Payer.DisplayName != "Bo" {
+		t.Fatalf("%+v %v", list, err)
+	}
+	day, err := w.svc.Day(ctx, w.owner, w.space, "2026-12-12")
+	if err != nil || fmt.Sprint(day) != fmt.Sprint(att.Day) || day.Total != 80000 || day.PresentCount != 2 {
+		t.Fatalf("%+v vs %+v (%v)", day, att.Day, err)
+	}
+	tops, err := w.svc.TopUps(ctx, w.view, w.space)
+	if err != nil || len(tops) != 1 || tops[0].Amount != 100000 || tops[0].Member.DisplayName != "Bo" || tops[0].RecordedBy.DisplayName != "Aye" {
+		t.Fatalf("%+v %v", tops, err)
+	}
+	sum, err := w.svc.Summary(ctx, w.view, w.space, "")
+	if err != nil || fmt.Sprint(sum) != fmt.Sprint(e2.Summary) && sum.Status.Spent != 80000 {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	mem, err := w.svc.Members(ctx, w.view, w.space, "2026-12")
+	if err != nil || len(mem) != 3 || mem[0].Role != "owner" {
+		t.Fatalf("%+v %v", mem, err)
+	}
+	var shares int64
+	for _, m := range mem {
+		shares += m.MonthShare
+	}
+	if shares != 80000 {
+		t.Fatalf("%d", shares)
+	}
+	// An outsider gets not_found from every read, and a read opens no Space lock (writes in flight are not blocked).
+	var de *domain.Error
+	if _, err := w.svc.History(ctx, w.outsider, w.space, "2026-12-01", "2026-12-14", "week", ""); !errors.As(err, &de) || de.Code != domain.CodeNotFound {
+		t.Fatalf("%v", err)
+	}
+}
+
+// L26, L27, 17.28: reset against real Postgres. Row stored with the figures, audit row, seq, History keeps
+// everything, older entries period_locked, a non-Owner is forbidden, a wrong name is validation_failed.
+func TestIntegration_ResetEndToEnd(t *testing.T) {
+	w := newWorld(t)
+	_, _ = w.svc.RecordTopUp(ctx, w.owner, w.space, usecase.TopUpInput{MemberID: w.editor, Amount: 100000, Date: "2026-12-10"})
+	old, _ := w.svc.CreateExpense(ctx, w.owner, w.space, usecase.ExpenseInput{Amount: 80000, Date: "2026-12-11"})
+	var de *domain.Error
+	if _, err := w.svc.Reset(ctx, w.editor, w.space, usecase.ResetInput{ConfirmName: "Test"}); !errors.As(err, &de) || de.Code != domain.CodeForbidden {
+		t.Fatalf("%v", err)
+	}
+	if _, err := w.svc.Reset(ctx, w.owner, w.space, usecase.ResetInput{ConfirmName: "test"}); !errors.As(err, &de) || de.Code != domain.CodeValidation || de.Fields["confirmName"] == "" {
+		t.Fatalf("%v", err)
+	}
+	if n := w.count(t, `SELECT count(*) FROM balance_resets WHERE space_id = $1::uuid`, w.space); n != 0 {
+		t.Fatalf("refused resets stored %d rows", n)
+	}
+	r, err := w.svc.Reset(ctx, w.owner, w.space, usecase.ResetInput{ConfirmName: "Test", Note: "New year"})
+	if err != nil || r.LastReset.Left != 20000 || r.LastReset.Over != 0 || r.LastReset.Date != "2026-12-14" || r.Summary.Status.Spent != 0 || r.Summary.Status.Available != 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	var row struct {
+		Seq  int64  `db:"seq"`
+		Left int64  `db:"left_amount"`
+		Over int64  `db:"over_amount"`
+		Note string `db:"note"`
+		Date string `db:"reset_date"`
+	}
+	if err := w.db.GetContext(ctx, &row, `SELECT seq, left_amount, over_amount, note, reset_date::text AS reset_date FROM balance_resets WHERE space_id = $1::uuid`, w.space); err != nil {
+		t.Fatal(err)
+	}
+	if row.Seq != 3 || row.Left != 20000 || row.Over != 0 || row.Note != "New year" || row.Date != "2026-12-14" {
+		t.Fatalf("%+v", row)
+	}
+	var meta string
+	if err := w.db.GetContext(ctx, &meta, `SELECT meta::text FROM audit_log WHERE space_id = $1::uuid AND action = 'balance.reset' AND entity = 'reset' AND entity_id IS NOT NULL`, w.space); err != nil || meta != `{"date": "2026-12-14"}` {
+		t.Fatalf("%q %v", meta, err)
+	}
+	_, err = w.svc.UpdateExpense(ctx, w.owner, w.space, old.Expense.ID, usecase.ExpenseInput{Version: 1, Amount: 1, FundingSource: "FUND", PayerID: w.owner, Date: "2026-12-14"})
+	if !errors.As(err, &de) || de.Code != domain.CodePeriodLocked {
+		t.Fatalf("%v", err)
+	}
+	h, _ := w.svc.History(ctx, w.view, w.space, "2026-12-01", "2026-12-14", "month", "")
+	if h.Total.Spent != 80000 || h.Total.TopUps != 100000 || len(h.Resets) != 1 || h.Resets[0].Left != 20000 {
+		t.Fatalf("%+v", h)
+	}
+	if tops, _ := w.svc.TopUps(ctx, w.view, w.space); len(tops) != 0 {
+		t.Fatalf("%+v", tops)
+	}
+	if sum, _ := w.svc.Summary(ctx, w.view, w.space, ""); sum.LastReset == nil || sum.Period.EditableFrom != "2026-12-14" {
+		t.Fatalf("%+v", sum)
+	}
+	// Concurrent resets: serialised by the Space lock, every one gets its own gapless seq.
+	var wg sync.WaitGroup
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := w.svc.Reset(ctx, w.owner, w.space, usecase.ResetInput{ConfirmName: "Test"}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := w.count(t, `SELECT count(DISTINCT seq) FROM balance_resets WHERE space_id = $1::uuid`, w.space); n != 6 {
+		t.Fatalf("%d resets", n)
+	}
+	if n := w.count(t, `SELECT next_seq FROM spaces WHERE id = $1::uuid`, w.space); n != 8 {
+		t.Fatalf("next_seq %d", n)
+	}
+}
+
+// The app role reads the history indexes: the plan for a range query uses an index on (space_id, date).
+func TestIntegration_HistoryUsesDateIndex(t *testing.T) {
+	w := newWorld(t)
+	for i := int64(0); i < 3; i++ {
+		w.rawExpense(t, i+1, "2026-12-01", 10, w.owner, false)
+	}
+	tx, err := w.db.BeginTxx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	var plan []string
+	if err := tx.SelectContext(ctx, &plan, `EXPLAIN SELECT expense_date, sum(amount) FROM expenses
+		WHERE space_id = $1::uuid AND deleted_at IS NULL AND expense_date BETWEEN '2026-11-01'::date AND '2026-12-14'::date GROUP BY expense_date`, w.space); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, l := range plan {
+		if strings.Contains(l, "expenses_space_date_idx") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no date index in the plan: %v", plan)
 	}
 }

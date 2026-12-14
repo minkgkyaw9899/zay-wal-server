@@ -17,6 +17,10 @@ const (
 	CodeSpaceLimit   Code = "space_limit_reached"
 	CodeRateLimited  Code = "rate_limited"
 	CodeUnavailable  Code = "unavailable"
+
+	CodeMemberNotFound    Code = "member_not_found"    // 404
+	CodeOwnerRoleLocked   Code = "owner_role_locked"   // 403
+	CodeOwnerMustTransfer Code = "owner_must_transfer" // 422
 )
 
 // Error is a domain error. It never carries names, tokens or ids.
@@ -38,6 +42,10 @@ var (
 	ErrInviteExpired = &Error{Code: CodeInviteExpiry}
 	ErrSpaceFull     = &Error{Code: CodeSpaceFull}
 	ErrSpaceLimit    = &Error{Code: CodeSpaceLimit}
+
+	ErrMemberNotFound    = &Error{Code: CodeMemberNotFound}
+	ErrOwnerRoleLocked   = &Error{Code: CodeOwnerRoleLocked}
+	ErrOwnerMustTransfer = &Error{Code: CodeOwnerMustTransfer}
 )
 
 func ErrValidation(fields map[string]string) *Error {

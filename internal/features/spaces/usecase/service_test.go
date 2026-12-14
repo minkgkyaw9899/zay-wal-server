@@ -20,6 +20,8 @@ const (
 )
 
 type harness struct {
+	ledger  *fakeLedger
+	notes   *recNotifier
 	svc     *Service
 	clock   *fakeClock
 	store   *memStore
@@ -29,12 +31,12 @@ type harness struct {
 
 func newHarness() *harness {
 	clock := &fakeClock{now: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)}
-	h := &harness{clock: clock, store: newMemStore(), secrets: &fakeSecrets{},
+	h := &harness{clock: clock, store: newMemStore(), secrets: &fakeSecrets{}, ledger: &fakeLedger{}, notes: &recNotifier{},
 		limiter: &fakeLimiter{clock: clock, hits: map[string]int{}, start: map[string]time.Time{}}}
 	big := Rule{Max: 1000, Window: time.Hour}
-	h.svc = New(Deps{Store: h.store, Limiter: h.limiter, Secrets: h.secrets, Clock: clock}, Config{
+	h.svc = New(Deps{Store: h.store, Limiter: h.limiter, Secrets: h.secrets, Clock: clock, Ledger: h.ledger, Notifier: h.notes}, Config{
 		MaxPerUser: 50, DefaultTimezone: "Asia/Yangon",
-		Limits: Limits{SpaceCreate: big, InviteCreate: big, JoinUser: big, JoinIP: big},
+		Limits: Limits{SpaceCreate: big, InviteCreate: big, JoinUser: big, JoinIP: big, ManageUser: big, ManageSpace: big},
 	})
 	return h
 }

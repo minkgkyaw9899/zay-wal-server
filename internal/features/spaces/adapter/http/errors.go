@@ -19,6 +19,10 @@ var messages = map[domain.Code]string{
 	domain.CodeSpaceLimit:   "You have reached the space limit.",
 	domain.CodeRateLimited:  "Too many requests. Try again later.",
 	domain.CodeUnavailable:  "The service is temporarily unavailable.",
+
+	domain.CodeMemberNotFound:    "Member not found.",
+	domain.CodeOwnerRoleLocked:   "The Owner role can only move by an ownership transfer.",
+	domain.CodeOwnerMustTransfer: "Transfer ownership before leaving.",
 }
 
 // mapError is the one place where Spaces domain errors become envelope errors.
@@ -35,9 +39,11 @@ func mapError(err error) error {
 		if de.Fields != nil {
 			e.Details = map[string]any{"fields": de.Fields}
 		}
-	case domain.CodeForbidden:
+	case domain.CodeForbidden, domain.CodeOwnerRoleLocked:
 		e.Status = nethttp.StatusForbidden
-	case domain.CodeNotFound, domain.CodeInviteBad:
+	case domain.CodeOwnerMustTransfer:
+		e.Status = nethttp.StatusUnprocessableEntity
+	case domain.CodeNotFound, domain.CodeInviteBad, domain.CodeMemberNotFound:
 		e.Status = nethttp.StatusNotFound
 	case domain.CodeInviteExpiry:
 		e.Status = nethttp.StatusGone

@@ -658,12 +658,27 @@ func (s *Service) summary(ctx context.Context, sc scope, month domain.Month) (Su
 	if err != nil {
 		return SummaryView{}, snap, err
 	}
-	res, err := domain.Compute(ledgerOf(snap, sc.loc), sc.today, month)
+	v, _, err := buildSummary(snap, sc.loc, sc.today, sc.userID, month)
+	return v, snap, err
+}
+
+// compute runs the engine on a snapshot. A ledger the engine refuses is a server fault, never a client error.
+func compute(snap port.Snapshot, loc *time.Location, today domain.Day, month domain.Month) (domain.Result, error) {
+	res, err := domain.Compute(ledgerOf(snap, loc), today, month)
 	if err != nil {
 		if errors.Is(err, domain.ErrInvariant) || errors.Is(err, domain.ErrInvalid) || errors.Is(err, domain.ErrOverflow) || errors.Is(err, domain.ErrNoMembers) {
-			return SummaryView{}, snap, fmt.Errorf("ledger: engine refused the stored ledger: %w", err)
+			return res, fmt.Errorf("ledger: engine refused the stored ledger: %w", err)
 		}
-		return SummaryView{}, snap, err
+		return res, err
+	}
+	return res, nil
+}
+
+// buildSummary is the summary object of every write reply and of GET summary, from one snapshot.
+func buildSummary(snap port.Snapshot, loc *time.Location, today domain.Day, userID string, month domain.Month) (SummaryView, domain.Result, error) {
+	res, err := compute(snap, loc, today, month)
+	if err != nil {
+		return SummaryView{}, res, err
 	}
 	var reset *domain.Reset
 	if snap.Reset != nil {
@@ -671,11 +686,11 @@ func (s *Service) summary(ctx context.Context, sc scope, month domain.Month) (Su
 	}
 	v := SummaryView{
 		Period: PeriodView{Month: month.String(), StartDate: month.First().String(), EndDate: month.Last().String(),
-			EditableFrom: domain.EditableFrom(sc.today, reset).String()},
+			EditableFrom: domain.EditableFrom(today, reset).String()},
 		Status: res.Status, Month: res.Month, Days: monthDays(snap, month),
 	}
 	for _, f := range res.Members {
-		if f.ID == sc.userID {
+		if f.ID == userID {
 			v.Me = MeView{YourCost: f.Share, PaidIn: f.PaidIn, MonthCost: f.MonthShare,
 				OverBy: max(0, f.Share-f.PaidIn), Credit: max(0, f.PaidIn-f.Share)}
 		}
@@ -683,7 +698,7 @@ func (s *Service) summary(ctx context.Context, sc scope, month domain.Month) (Su
 	if snap.Reset != nil {
 		v.LastReset = &ResetView{Date: snap.Reset.Date.String(), Left: snap.Reset.Left, Over: snap.Reset.Over, Note: snap.Reset.Note}
 	}
-	return v, snap, nil
+	return v, res, nil
 }
 
 // monthDays is one row per day of the month that has at least one live expense, newest first.

@@ -25,8 +25,13 @@ import (
 	ledgerids "github.com/minkgkyaw9899/zay-wal-server/internal/features/ledger/adapter/ids"
 	ledgerpg "github.com/minkgkyaw9899/zay-wal-server/internal/features/ledger/adapter/postgres"
 	ledgeruc "github.com/minkgkyaw9899/zay-wal-server/internal/features/ledger/usecase"
+	requestshttp "github.com/minkgkyaw9899/zay-wal-server/internal/features/requests/adapter/http"
+	requestspg "github.com/minkgkyaw9899/zay-wal-server/internal/features/requests/adapter/postgres"
+	requestsguard "github.com/minkgkyaw9899/zay-wal-server/internal/features/requests/adapter/spacesguard"
+	requestsuc "github.com/minkgkyaw9899/zay-wal-server/internal/features/requests/usecase"
 	spacescrypto "github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/adapter/crypto"
 	spaceshttp "github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/adapter/http"
+	spacesfacts "github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/adapter/ledgerfacts"
 	spacespg "github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/adapter/postgres"
 	spacesuc "github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/usecase"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/platform/clock"
@@ -34,6 +39,7 @@ import (
 	"github.com/minkgkyaw9899/zay-wal-server/internal/platform/httpx"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/platform/logger"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/platform/mailer"
+	"github.com/minkgkyaw9899/zay-wal-server/internal/platform/notify"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/platform/postgres"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/platform/valkey"
 )
@@ -127,14 +133,23 @@ func run() error {
 	authH.Register(e)
 	sl := cfg.Spaces.Limits
 	srule := func(r config.RateRule) spacesuc.Rule { return spacesuc.Rule{Max: r.Max, Window: r.Window} }
+	var notifier notify.Notifier = notify.Noop{} // hooks only: push and email come in a later phase
+	ledgerStore := ledgerpg.New(db)
 	spaceSvc := spacesuc.New(spacesuc.Deps{
 		Store: spacespg.New(db), Limiter: store, Secrets: spacescrypto.New(), Clock: clock.System{},
+		Ledger: spacesfacts.New(ledgerStore), Notifier: notifier,
 	}, spacesuc.Config{
 		MaxPerUser: cfg.Spaces.MaxPerUser, DefaultTimezone: cfg.Spaces.DefaultTimezone,
 		Limits: spacesuc.Limits{SpaceCreate: srule(sl.SpaceCreate), InviteCreate: srule(sl.InviteCreate),
-			JoinUser: srule(sl.JoinUser), JoinIP: srule(sl.JoinIP)},
+			JoinUser: srule(sl.JoinUser), JoinIP: srule(sl.JoinIP),
+			ManageUser: srule(sl.ManageUser), ManageSpace: srule(sl.ManageSpace)},
 	})
 	spaceshttp.New(spaceSvc).Register(e, authH.RequireAuth())
+	requestsSvc := requestsuc.New(requestsuc.Deps{
+		Store: requestspg.New(db, requestsguard.New(clock.System{}).ReasonsOn), Clock: clock.System{}, Limiter: store, Notifier: notifier,
+	}, requestsuc.Config{User: requestsuc.Rule(cfg.Requests.Limits.User), Space: requestsuc.Rule(cfg.Requests.Limits.Space)})
+	requestshttp.New(requestsSvc).Register(e, authH.RequireAuth())
+	go sweepExpired(ctx, requestsSvc, cfg.Requests.SweepEvery, log) // ends with ctx on shutdown
 	ledgerSvc := ledgeruc.New(ledgeruc.Deps{Store: ledgerpg.New(db), Clock: clock.System{}, IDs: ledgerids.Gen{}, Limiter: store},
 		ledgeruc.Config{WriteUser: ledgeruc.Rule(cfg.Ledger.Limits.WriteUser), WriteSpace: ledgeruc.Rule(cfg.Ledger.Limits.WriteSpace)})
 	ledgerhttp.New(ledgerSvc).Register(e, authH.RequireAuth())

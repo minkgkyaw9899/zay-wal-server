@@ -9,6 +9,7 @@ import (
 
 	"github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/domain"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/port"
+	"github.com/minkgkyaw9899/zay-wal-server/internal/platform/notify"
 )
 
 type fakeClock struct{ now time.Time }
@@ -64,6 +65,8 @@ type mMember struct {
 	space, user string
 	role        domain.Role
 	active      bool
+	joined      time.Time
+	left        time.Time
 }
 
 type mInvite struct {
@@ -78,10 +81,13 @@ type memStore struct {
 	seq     int
 	down    bool
 	audit   []string // "action|actor|space" of every audit row, rolled back with the transaction
+	names   map[string]string
+	cancels []string // "space|user" for each CancelRequestsOf call
+	recent  bool     // answer of ActivityWithin
 }
 
 func newMemStore() *memStore {
-	return &memStore{spaces: map[string]mSpace{}, invites: map[string]mInvite{}}
+	return &memStore{spaces: map[string]mSpace{}, invites: map[string]mInvite{}, names: map[string]string{}}
 }
 
 func (m *memStore) id(prefix int) string {
@@ -109,7 +115,7 @@ func (m *memStore) view(user, space string) (domain.Space, bool) {
 	for _, x := range m.members {
 		if x.space == space && x.user == user && x.active {
 			return domain.Space{ID: sp.ID, Name: sp.Name, Currency: sp.Currency, Timezone: sp.Timezone,
-				Role: x.role, MemberCount: m.count(space), CreatedAt: sp.createdAt}, true
+				Role: x.role, MemberCount: m.count(space), JoinedAt: x.joined, CreatedAt: sp.createdAt}, true
 		}
 	}
 	return domain.Space{}, false
@@ -212,6 +218,32 @@ func (m *memStore) InTx(_ context.Context, fn func(port.Tx) error) error {
 
 type memTx struct{ m *memStore }
 
+func (m *memStore) SpaceTimezone(_ context.Context, space string) (string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.down {
+		return "", false, errDown
+	}
+	sp, ok := m.spaces[space]
+	return sp.Timezone, ok, nil
+}
+
+func (m *memStore) MemberInfo(_ context.Context, space, user string) (port.MemberInfo, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.down {
+		return port.MemberInfo{}, false, errDown
+	}
+	v, ok := m.view(user, space)
+	return port.MemberInfo{ID: user, DisplayName: m.names[user], Role: v.Role}, ok, nil
+}
+
+func (m *memStore) ActivityWithin(_ context.Context, _ string, _ time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.recent, nil
+}
+
 func (memTx) LockUser(context.Context, string) error  { return nil }
 func (memTx) LockSpace(context.Context, string) error { return nil }
 
@@ -251,16 +283,55 @@ func (t memTx) IsMember(_ context.Context, space, user string) (bool, error) {
 	return ok, nil
 }
 
-func (t memTx) AddMember(_ context.Context, space, user string, role domain.Role, _ bool, _ time.Time) (bool, error) {
+func (t memTx) AddMember(_ context.Context, space, user string, role domain.Role, _ bool, now time.Time) (bool, error) {
 	if _, ok := t.m.view(user, space); ok {
 		return false, nil
 	}
-	t.m.members = append(t.m.members, mMember{space, user, role, true})
+	t.m.members = append(t.m.members, mMember{space: space, user: user, role: role, active: true, joined: now})
 	return true, nil
 }
 
 func (t memTx) Audit(_ context.Context, a port.AuditEntry) error {
 	t.m.audit = append(t.m.audit, a.Action+"|"+a.ActorID+"|"+a.SpaceID)
+	return nil
+}
+
+func (t memTx) Rename(_ context.Context, space, name string) error {
+	sp := t.m.spaces[space]
+	sp.Name = name
+	t.m.spaces[space] = sp
+	return nil
+}
+
+func (t memTx) ActiveRole(_ context.Context, space, user string) (domain.Role, bool, error) {
+	v, ok := t.m.view(user, space)
+	return v.Role, ok, nil
+}
+
+func (t memTx) SetRole(_ context.Context, space, user string, role domain.Role, _ time.Time) (bool, error) {
+	for i := range t.m.members {
+		x := &t.m.members[i]
+		if x.space == space && x.user == user && x.active {
+			x.role = role
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (t memTx) Leave(_ context.Context, space, user string, now time.Time) (bool, error) {
+	for i := range t.m.members {
+		x := &t.m.members[i]
+		if x.space == space && x.user == user && x.active {
+			x.active, x.left = false, now
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (t memTx) CancelRequestsOf(_ context.Context, space, user string, _ time.Time) error {
+	t.m.cancels = append(t.m.cancels, space+"|"+user)
 	return nil
 }
 
@@ -291,7 +362,7 @@ func (t memTx) SpaceView(_ context.Context, user, space string) (domain.Space, b
 // ---- helpers used by tests to arrange state directly ----
 
 func (m *memStore) addMember(space, user string, role domain.Role) {
-	m.members = append(m.members, mMember{space, user, role, true})
+	m.members = append(m.members, mMember{space: space, user: user, role: role, active: true, joined: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
 }
 
 func (m *memStore) removeMember(space, user string) {
@@ -309,4 +380,28 @@ func (m *memStore) usesOf(token string) int {
 		return v.Uses
 	}
 	return -1
+}
+
+// fakeLedger returns fixed figures.
+type fakeLedger struct {
+	facts port.LedgerFacts
+	err   error
+}
+
+func (f *fakeLedger) Facts(context.Context, string, string, time.Time) (port.LedgerFacts, error) {
+	return f.facts, f.err
+}
+
+// recNotifier records every event, and can fail or panic to prove the request never depends on it.
+type recNotifier struct {
+	events []notify.Event
+	fail   bool
+}
+
+func (r *recNotifier) Notify(_ context.Context, e notify.Event) error {
+	r.events = append(r.events, e)
+	if r.fail {
+		return fmt.Errorf("sender down")
+	}
+	return nil
 }

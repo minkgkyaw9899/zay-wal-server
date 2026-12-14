@@ -12,6 +12,7 @@ import (
 // active, or the caller is not an active member: all three answer 404 so nothing is revealed.
 type Access struct {
 	SpaceID  string
+	Name     string // the stored Space name, compared with confirmName on reset. Never logged.
 	Timezone string
 	Currency string
 	Role     domain.Role
@@ -108,6 +109,57 @@ type Store interface {
 	// ActivityPage is a plain read, with no Space lock. found is false when the caller is not an active member
 	// of an active Space. Rows are newest first, ordered by (at, id) descending.
 	ActivityPage(ctx context.Context, spaceID, userID string, q ActivityQuery) (rows []ActivityRow, found bool, err error)
+	// Read runs fn on one consistent, read only snapshot with no Space lock. found is false (fn not called) when the
+	// caller is not an active member of an active Space.
+	Read(ctx context.Context, spaceID, userID string, fn func(acc Access, rx ReadTx) error) (found bool, err error)
+}
+
+// DayAgg is the live expense total and count of one day.
+type DayAgg struct {
+	Day   domain.Day
+	Total int64
+	Count int
+}
+
+// HistoryAgg is one History bucket as stored: Start is the bucket's first day (Monday, month or year start), unclipped.
+type HistoryAgg struct {
+	Start    domain.Day
+	Spent    int64
+	TopUps   int64
+	Expenses int
+}
+
+// HistoryQuery asks for buckets that hold at least one live expense or top-up dated From to To, newest first.
+// Before (when HasBefore) keeps only buckets starting strictly before it. Limit is the row cap.
+type HistoryQuery struct {
+	SpaceID   string
+	From, To  domain.Day
+	Group     domain.Group
+	Before    domain.Day
+	HasBefore bool
+	Limit     int
+}
+
+// ReadTx is the read side. Every figure that can be summed in the database is summed there (GROUP BY on the
+// (space_id, date) indexes), so a three year range never loads its rows.
+type ReadTx interface {
+	// Snapshot is the engine input, as in a write transaction.
+	Snapshot(ctx context.Context, spaceID string, month domain.Month) (Snapshot, error)
+	// Members is every person who is or was in the Space (names, roles, stays).
+	Members(ctx context.Context, spaceID string) ([]MemberRow, error)
+	// DaySnapshot is the engine input for the split of one day: members, that day's expenses and that day's marks only.
+	DaySnapshot(ctx context.Context, spaceID string, day domain.Day) (Snapshot, error)
+	// ExpensesOn lists one day's live expenses, oldest first (recording order), at most limit.
+	ExpensesOn(ctx context.Context, spaceID string, day domain.Day, limit int) ([]ExpenseRow, error)
+	// TopUpsSinceReset lists top-ups recorded after the last reset, newest first, at most limit.
+	TopUpsSinceReset(ctx context.Context, spaceID string, limit int) ([]TopUpRow, error)
+	// DayTotals sums live expenses per day from..to. payerID empty means everyone. Only days with an expense are returned.
+	DayTotals(ctx context.Context, spaceID string, from, to domain.Day, payerID string) ([]DayAgg, error)
+	// HistoryTotal sums live expenses and top-ups dated from..to.
+	HistoryTotal(ctx context.Context, spaceID string, from, to domain.Day) (spent, topUps int64, expenses int, err error)
+	HistoryPage(ctx context.Context, q HistoryQuery) ([]HistoryAgg, error)
+	// Resets lists the resets dated from..to, newest first.
+	Resets(ctx context.Context, spaceID string, from, to domain.Day) ([]ResetRow, error)
 }
 
 // ActivityQuery asks for at most Limit rows not older than Since, and strictly before the (BeforeAt, BeforeID)
@@ -137,6 +189,8 @@ type Tx interface {
 	// Member returns one person of the Space, active or not. false when the user was never a member.
 	Member(ctx context.Context, spaceID, userID string) (MemberRow, bool, error)
 	LastReset(ctx context.Context, spaceID string) (*ResetRow, error)
+	// InsertReset stores a reset with ON CONFLICT DO NOTHING and returns its id. inserted is false when the seq is taken.
+	InsertReset(ctx context.Context, spaceID string, r ResetRow, by string) (id string, inserted bool, err error)
 	// NextSeq increments and returns the Space's recording counter.
 	NextSeq(ctx context.Context, spaceID string) (int64, error)
 

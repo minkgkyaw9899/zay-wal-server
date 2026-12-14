@@ -56,6 +56,10 @@ func (s *Store) InTx(ctx context.Context, fn func(port.Tx) error) error {
 
 type tx struct{ t *sqlx.Tx }
 
+// TxOf wraps a transaction somebody else opened, so a read on it uses that one connection and takes no other
+// from the pool. Wiring adapters use it to read the ledger inside a write that already holds the Space lock.
+func TxOf(t *sqlx.Tx) port.Tx { return &tx{t} }
+
 // LockSpace uses the same advisory key as the Spaces membership code, so a join, a leave or a role
 // change cannot interleave with a ledger write of the same Space.
 func (x *tx) LockSpace(ctx context.Context, spaceID string) error {
@@ -75,11 +79,12 @@ func (s *Store) Access(ctx context.Context, spaceID, userID string) (port.Access
 func access(ctx context.Context, q sqlx.QueryerContext, spaceID, userID string) (port.Access, bool, error) {
 	var r struct {
 		ID       string `db:"id"`
+		Name     string `db:"name"`
 		Timezone string `db:"timezone"`
 		Currency string `db:"currency"`
 		Role     string `db:"role"`
 	}
-	err := sqlx.GetContext(ctx, q, &r, `SELECT s.id::text AS id, s.timezone, s.currency, m.role
+	err := sqlx.GetContext(ctx, q, &r, `SELECT s.id::text AS id, s.name, s.timezone, s.currency, m.role
 		FROM spaces s JOIN memberships m ON m.space_id = s.id AND m.user_id = $2::uuid AND m.status = 'active'
 		WHERE s.id = $1::uuid AND s.status = 'active'`, spaceID, userID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -88,7 +93,7 @@ func access(ctx context.Context, q sqlx.QueryerContext, spaceID, userID string) 
 	if err != nil {
 		return port.Access{}, false, wrap("access", err)
 	}
-	return port.Access{SpaceID: r.ID, Timezone: r.Timezone, Currency: r.Currency, Role: domain.Role(r.Role)}, true, nil
+	return port.Access{SpaceID: r.ID, Name: r.Name, Timezone: r.Timezone, Currency: r.Currency, Role: domain.Role(r.Role)}, true, nil
 }
 
 type memberDB struct {
@@ -163,6 +168,23 @@ func (x *tx) LastReset(ctx context.Context, spaceID string) (*port.ResetRow, err
 		return nil, wrap("last reset date", perr)
 	}
 	return &port.ResetRow{Seq: r.Seq, Date: day, Left: r.Left, Over: r.Over, Note: r.Note, Taken: r.Taken.UTC()}, nil
+}
+
+// InsertReset stores the reset with ON CONFLICT DO NOTHING (the seq is unique per Space), so Postgres never
+// raises a constraint error whose log line would echo the note.
+func (x *tx) InsertReset(ctx context.Context, spaceID string, r port.ResetRow, by string) (string, bool, error) {
+	var id string
+	err := x.t.GetContext(ctx, &id, `INSERT INTO balance_resets (space_id, seq, reset_date, left_amount, over_amount, note, created_by, created_at)
+		VALUES ($1::uuid, $2, $3::date, $4, $5, NULLIF($6, ''), $7::uuid, $8)
+		ON CONFLICT (space_id, seq) DO NOTHING RETURNING id::text`,
+		spaceID, r.Seq, r.Date.String(), r.Left, r.Over, r.Note, by, r.Taken)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, wrap("insert reset", err)
+	}
+	return id, true, nil
 }
 
 func (x *tx) NextSeq(ctx context.Context, spaceID string) (int64, error) {

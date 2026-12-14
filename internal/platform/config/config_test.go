@@ -144,3 +144,26 @@ func TestSpacesSettingsFailFast(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestsDefaultsAndFailFast(t *testing.T) {
+	c, err := Load(env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := c.Requests
+	if r.Limits.User != (RateRule{60, time.Minute}) || r.Limits.Space != (RateRule{120, time.Minute}) || r.SweepEvery != time.Minute {
+		t.Fatalf("%+v", r)
+	}
+	if c.Spaces.Limits.ManageUser != (RateRule{60, time.Minute}) || c.Spaces.Limits.ManageSpace != (RateRule{120, time.Minute}) {
+		t.Fatalf("%+v", c.Spaces.Limits)
+	}
+	for name, over := range map[string]map[string]string{
+		"sweep too fast": {"REQUESTS_SWEEP_EVERY": "10ms"},
+		"not a duration": {"REQUESTS_SWEEP_EVERY": "soon"},
+		"not a number":   {"REQUESTS_RL_USER_MAX": "many"},
+	} {
+		if _, err := Load(env(over)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

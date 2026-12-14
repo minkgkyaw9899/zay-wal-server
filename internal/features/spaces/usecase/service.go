@@ -10,6 +10,7 @@ import (
 
 	"github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/domain"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/port"
+	"github.com/minkgkyaw9899/zay-wal-server/internal/platform/notify"
 )
 
 type Rule struct {
@@ -19,6 +20,9 @@ type Rule struct {
 
 type Limits struct {
 	SpaceCreate, InviteCreate, JoinUser, JoinIP Rule
+	// ManageUser and ManageSpace are the two budgets of Space management writes (rename, role, leave):
+	// one per user, one per Space for all members together, the same pattern as ledger writes.
+	ManageUser, ManageSpace Rule
 }
 
 type Config struct {
@@ -32,6 +36,10 @@ type Deps struct {
 	Limiter port.RateLimiter
 	Secrets port.Secrets
 	Clock   port.Clock
+	// Ledger gives read-only ledger figures (delete rule, Member reply). Required.
+	Ledger port.LedgerReader
+	// Notifier is called after a commit. nil means no notifications.
+	Notifier notify.Notifier
 }
 
 type Service struct {
@@ -42,13 +50,17 @@ type Service struct {
 // New panics at startup when a setting is unset, so a wiring slip can never leave a limit silently off.
 func New(d Deps, cfg Config) *Service {
 	l := cfg.Limits
-	for name, r := range map[string]Rule{"SpaceCreate": l.SpaceCreate, "InviteCreate": l.InviteCreate, "JoinUser": l.JoinUser, "JoinIP": l.JoinIP} {
+	for name, r := range map[string]Rule{"SpaceCreate": l.SpaceCreate, "InviteCreate": l.InviteCreate, "JoinUser": l.JoinUser, "JoinIP": l.JoinIP,
+		"ManageUser": l.ManageUser, "ManageSpace": l.ManageSpace} {
 		if r.Max <= 0 || r.Window <= 0 {
 			panic("spaces: rate limit rule " + name + " is not set")
 		}
 	}
 	if cfg.MaxPerUser <= 0 || !domain.ValidTimezone(cfg.DefaultTimezone) {
 		panic("spaces: MaxPerUser or DefaultTimezone is not set")
+	}
+	if d.Ledger == nil || d.Limiter == nil {
+		panic("spaces: ledger reader or limiter is not set")
 	}
 	return &Service{Deps: d, cfg: cfg}
 }

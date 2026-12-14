@@ -23,6 +23,10 @@ func (h *Handler) Register(e *echo.Echo, auth echo.MiddlewareFunc) {
 	e.GET("/v1/spaces", h.list, auth)
 	e.POST("/v1/spaces", h.create, auth)
 	e.GET("/v1/spaces/:id", h.get, auth)
+	e.POST("/v1/spaces/:id/rename", h.rename, auth)
+	e.POST("/v1/spaces/:id/members/:memberId/role", h.role, auth)
+	e.GET("/v1/spaces/:id/delete-check", h.deleteCheck, auth)
+	e.POST("/v1/spaces/:id/leave", h.leave, auth)
 	e.POST("/v1/spaces/:id/invites", h.createInvite, auth)
 	e.POST("/v1/spaces/:id/invites/:inviteId/revoke", h.revokeInvite, auth)
 	e.POST("/v1/invites/preview", h.preview, auth)
@@ -43,6 +47,14 @@ type inviteReq struct {
 	MaxUses   *int `json:"maxUses"`
 }
 
+type renameReq struct {
+	Name string `json:"name" validate:"required,max=400"`
+}
+
+type roleReq struct {
+	Role string `json:"role" validate:"required,max=32"`
+}
+
 type tokenReq struct {
 	Token string `json:"token" validate:"required,max=256"`
 }
@@ -54,6 +66,7 @@ type spaceResp struct {
 	Timezone    string `json:"timezone"`
 	Role        string `json:"role"`
 	MemberCount int    `json:"memberCount"`
+	JoinedAt    string `json:"joinedAt"`
 	CreatedAt   string `json:"createdAt"`
 }
 
@@ -61,7 +74,7 @@ func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 func toSpace(s domain.Space) spaceResp {
 	return spaceResp{ID: s.ID, Name: s.Name, Currency: s.Currency, Timezone: s.Timezone,
-		Role: string(s.Role), MemberCount: s.MemberCount, CreatedAt: rfc3339(s.CreatedAt)}
+		Role: string(s.Role), MemberCount: s.MemberCount, JoinedAt: rfc3339(s.JoinedAt), CreatedAt: rfc3339(s.CreatedAt)}
 }
 
 type inviteResp struct {
@@ -178,4 +191,59 @@ func (h *Handler) accept(c *echo.Context) error {
 		return mapError(err)
 	}
 	return httpx.OK(c, nethttp.StatusOK, map[string]any{"space": toSpace(a.Space), "alreadyMember": a.AlreadyMember})
+}
+
+func (h *Handler) rename(c *echo.Context) error {
+	var req renameReq
+	if err := httpx.Bind(c, &req); err != nil {
+		return err
+	}
+	sp, err := h.svc.RenameSpace(c.Request().Context(), httpx.UserID(c), c.Param("id"), req.Name)
+	if err != nil {
+		return mapError(err)
+	}
+	return httpx.OK(c, nethttp.StatusOK, map[string]any{"space": toSpace(sp)})
+}
+
+type memberResp struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"displayName"`
+	Role        string `json:"role"`
+	IsMe        bool   `json:"isMe"`
+	Share       int64  `json:"share"`
+	PaidIn      int64  `json:"paidIn"`
+	Balance     int64  `json:"balance"`
+	MonthShare  int64  `json:"monthShare"`
+}
+
+func (h *Handler) role(c *echo.Context) error {
+	var req roleReq
+	if err := httpx.Bind(c, &req); err != nil {
+		return err
+	}
+	m, err := h.svc.ChangeRole(c.Request().Context(), httpx.UserID(c), c.Param("id"), c.Param("memberId"), req.Role)
+	if err != nil {
+		return mapError(err)
+	}
+	return httpx.OK(c, nethttp.StatusOK, map[string]any{"member": memberResp{ID: m.ID, DisplayName: m.DisplayName, Role: string(m.Role), IsMe: m.IsMe,
+		Share: m.Share, PaidIn: m.PaidIn, Balance: m.Balance, MonthShare: m.MonthShare}})
+}
+
+func (h *Handler) deleteCheck(c *echo.Context) error {
+	reasons, err := h.svc.DeleteCheck(c.Request().Context(), httpx.UserID(c), c.Param("id"))
+	if err != nil {
+		return mapError(err)
+	}
+	return httpx.OK(c, nethttp.StatusOK, map[string]any{"allowed": len(reasons) == 0, "reasons": reasons})
+}
+
+func (h *Handler) leave(c *echo.Context) error {
+	var req struct{}
+	if err := httpx.Bind(c, &req); err != nil {
+		return err
+	}
+	if err := h.svc.Leave(c.Request().Context(), httpx.UserID(c), c.Param("id")); err != nil {
+		return mapError(err)
+	}
+	return httpx.OK(c, nethttp.StatusOK, struct{}{})
 }

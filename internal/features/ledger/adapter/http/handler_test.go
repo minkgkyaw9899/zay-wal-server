@@ -103,3 +103,19 @@ func TestParseLimit(t *testing.T) {
 		}
 	}
 }
+
+// History: lists are never null, nextCursor is null on the last page, total is an object.
+func TestHistoryJSONShape(t *testing.T) {
+	raw, _ := json.Marshal(toHistory(usecase.HistoryResult{}))
+	if string(raw) != `{"items":[],"nextCursor":null,"total":{"spent":0,"topUps":0,"expenseCount":0},"resets":[]}` {
+		t.Fatalf("%s", raw)
+	}
+	raw, _ = json.Marshal(toHistory(usecase.HistoryResult{
+		Items:      []usecase.HistoryRow{{Key: "2026-12-07", Group: "week", StartDate: "2026-12-07", EndDate: "2026-12-13", Spent: 5, TopUps: 6, ExpenseCount: 2}},
+		NextCursor: "abc", Resets: []usecase.ResetView{{Date: "2026-11-20", Left: 4000, Note: "New year"}}}))
+	want := `{"items":[{"key":"2026-12-07","group":"week","startDate":"2026-12-07","endDate":"2026-12-13","spent":5,"topUps":6,"expenseCount":2}],` +
+		`"nextCursor":"abc","total":{"spent":0,"topUps":0,"expenseCount":0},"resets":[{"date":"2026-11-20","left":4000,"over":0,"note":"New year"}]}`
+	if string(raw) != want {
+		t.Fatalf("%s", raw)
+	}
+}
