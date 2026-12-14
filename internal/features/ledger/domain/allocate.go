@@ -8,8 +8,8 @@ import (
 
 // Allocate splits total by weights with the largest remainder rule (BUSINESS_LOGIC 7.2): every share
 // is rounded down, then the leftover units go one by one to the largest fractional remainders. rank
-// breaks ties, a lower rank wins. The shares sum exactly to total unless every weight is zero,
-// in which case all shares are zero (the caller decides the fallback).
+// breaks ties, a lower rank wins. The shares sum exactly to total. A positive total with every
+// weight zero is ErrNoMembers, so money never disappears (the caller decides the fallback).
 // The products use 128-bit arithmetic, so large totals never overflow and nothing is a float.
 func Allocate(total int64, weights []int64, rank []int) ([]int64, error) {
 	if total < 0 || len(rank) != len(weights) {
@@ -27,8 +27,11 @@ func Allocate(total int64, weights []int64, rank []int) ([]int64, error) {
 		wsum = next
 	}
 	out := make([]int64, len(weights))
-	if wsum == 0 || total == 0 {
+	if total == 0 {
 		return out, nil
+	}
+	if wsum == 0 {
+		return nil, ErrNoMembers // a positive total with nobody to charge must not vanish
 	}
 	rem := make([]uint64, len(weights))
 	var given int64

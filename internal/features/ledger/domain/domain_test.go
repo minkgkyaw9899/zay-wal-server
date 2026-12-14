@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"math/big"
 	"math/rand/v2"
 	"testing"
 )
@@ -391,9 +392,11 @@ func TestAllocate(t *testing.T) {
 	if err != nil || !equalInts(got, []int64{3, 4, 3}) {
 		t.Fatalf("%v %v", got, err)
 	}
-	got, _ = Allocate(7, []int64{0, 0, 0}, []int{0, 1, 2})
-	if !equalInts(got, []int64{0, 0, 0}) {
-		t.Fatalf("no weight: %v", got)
+	if _, err := Allocate(7, []int64{0, 0, 0}, []int{0, 1, 2}); err == nil {
+		t.Fatal("a positive total with no weight must not vanish")
+	}
+	if got, err := Allocate(0, []int64{0, 0}, []int{0, 1}); err != nil || !equalInts(got, []int64{0, 0}) {
+		t.Fatalf("zero total: %v %v", got, err)
 	}
 	if _, err := Allocate(-1, []int64{1}, []int{0}); err == nil {
 		t.Fatal("negative total must be refused")
@@ -424,7 +427,18 @@ func TestInputValidation(t *testing.T) {
 		"overflow": {Members: members(1), Expenses: []Expense{
 			{ID: "e1", Seq: 1, Amount: 1 << 62, Funding: FundingPersonal, PayerID: "m1", Date: d("2026-12-01")},
 			{ID: "e2", Seq: 2, Amount: 1 << 62, Funding: FundingPersonal, PayerID: "m1", Date: d("2026-12-01")}}},
-		"cost without members": {Expenses: []Expense{{ID: "e", Seq: 1, Amount: 5, Funding: FundingPersonal, PayerID: "m1", Date: d("2026-12-01")}}},
+		"zero seq":               {Members: members(1), Expenses: []Expense{{ID: "e", Seq: 0, Amount: 5, Funding: FundingFund, PayerID: "m1", Date: d("2026-12-01")}}},
+		"negative seq":           {Members: members(1), TopUps: []TopUp{{ID: "t", Seq: -3, MemberID: "m1", Amount: 5, Date: d("2026-12-01")}}},
+		"duplicate member":       {Members: []Member{members(1)[0], members(1)[0]}},
+		"inverted window":        {Members: []Member{{ID: "a", Windows: []Window{{From: d("2026-12-10"), To: d("2026-12-05")}}}}},
+		"duplicate mark":         {Members: members(1), Marks: []Mark{{MemberID: "m1", Day: d("2026-12-02"), Present: false}, {MemberID: "m1", Day: d("2026-12-02"), Present: true}}},
+		"mark of unknown member": {Members: members(1), Marks: []Mark{{MemberID: "zz", Day: d("2026-12-02")}}},
+		"reset in the future":    {Members: members(1), Reset: &Reset{Seq: 0, Date: d("2027-03-01")}},
+		"entry dated before the reset": {Members: members(1), Reset: &Reset{Seq: 1, Date: d("2026-12-10")},
+			Expenses: []Expense{{ID: "e", Seq: 2, Amount: 5, Funding: FundingFund, PayerID: "m1", Date: d("2026-12-05")}}},
+		"entry dated in the future": {Members: members(1), Expenses: []Expense{{ID: "e", Seq: 1, Amount: 5, Funding: FundingFund, PayerID: "m1", Date: d("2026-12-30")}}},
+		"date out of range":         {Members: members(1), TopUps: []TopUp{{ID: "t", Seq: 1, MemberID: "m1", Amount: 5, Date: NoEnd}}},
+		"cost without members":      {Expenses: []Expense{{ID: "e", Seq: 1, Amount: 5, Funding: FundingPersonal, PayerID: "m1", Date: d("2026-12-01")}}},
 	}
 	for name, l := range cases {
 		if _, err := Compute(l, d("2026-12-02"), m("2026-12")); err == nil {
@@ -506,6 +520,12 @@ func randomLedger(rng *rand.Rand) Ledger {
 	l.Marks = marks
 	if rng.IntN(3) == 0 {
 		l.Reset = &Reset{Seq: int64(rng.IntN(int(seq) + 1)), Date: d("2026-11-15") + Day(rng.IntN(20))}
+		// 6.4: nothing recorded after a reset can be dated before it.
+		for i := range l.Expenses {
+			if l.Expenses[i].Seq > l.Reset.Seq && l.Expenses[i].Date < l.Reset.Date {
+				l.Expenses[i].Date = l.Reset.Date
+			}
+		}
 	}
 	return l
 }
@@ -564,6 +584,12 @@ func TestAllocateProperty(t *testing.T) {
 		}
 		total := int64(rng.IntN(1 << 40))
 		got, err := Allocate(total, w, rank)
+		if wsum == 0 && total > 0 {
+			if err == nil {
+				t.Fatal("a positive total with no weight must be refused")
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -580,5 +606,76 @@ func TestAllocateProperty(t *testing.T) {
 		if wsum > 0 && sum != total {
 			t.Fatalf("sum %d want %d", sum, total)
 		}
+	}
+}
+
+// Independent check (the invariants alone hold by construction and cannot catch a wrong charge):
+// recompute every MonthShare with exact rationals and plain loops that share no code with the engine.
+// Each share must be the exact proportion rounded down or up, and the equal split fallback must match too.
+func TestMonthShareMatchesExactRationals(t *testing.T) {
+	rng := rand.New(rand.NewPCG(99, 5))
+	today := d("2026-12-20")
+	for i := 0; i < 2000; i++ {
+		l := randomLedger(rng)
+		month := m("2026-12")
+		r, err := Compute(l, today, month)
+		if err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		var pool int64
+		for _, e := range l.Expenses {
+			if !e.Deleted && e.Date.Month() == month {
+				pool += e.Amount
+			}
+		}
+		// Naive person-days.
+		pd := make([]int64, len(l.Members))
+		var total int64
+		for mi, mem := range l.Members {
+			for day := month.First(); day <= month.Last() && day <= today; day++ {
+				in := false
+				for _, w := range mem.Windows {
+					if day >= w.From && day <= w.To {
+						in = true
+					}
+				}
+				present := true
+				for _, mk := range l.Marks {
+					if mk.MemberID == mem.ID && mk.Day == day {
+						present = mk.Present
+					}
+				}
+				if in && present {
+					pd[mi]++
+					total++
+				}
+			}
+		}
+		if pool == 0 || total == 0 {
+			continue // the equal split fallback is covered by TestNobodyPresentSplitsEqually
+		}
+		for mi, f := range r.Members {
+			exact := new(big.Rat).SetFrac(new(big.Int).Mul(big.NewInt(pool), big.NewInt(pd[mi])), big.NewInt(total))
+			lo := new(big.Int).Quo(exact.Num(), exact.Denom()) // floor, the value is not negative
+			got := big.NewInt(f.MonthShare)
+			if got.Cmp(lo) < 0 || got.Cmp(new(big.Int).Add(lo, big.NewInt(1))) > 0 {
+				t.Fatalf("case %d member %s: share %d, exact %s", i, f.ID, f.MonthShare, exact.FloatString(3))
+			}
+			if pd[mi] == 0 && f.MonthShare != 0 {
+				t.Fatalf("case %d: member %s never present but charged %d", i, f.ID, f.MonthShare)
+			}
+		}
+	}
+}
+
+// The same ledger gives the same money whatever order the marks arrive in.
+func TestMarkOrderDoesNotMatter(t *testing.T) {
+	base := Ledger{Members: members(2), Expenses: []Expense{{ID: "e", Seq: 1, Amount: 100, Funding: FundingFund, PayerID: "m1", Date: d("2026-12-01")}},
+		Marks: []Mark{{MemberID: "m1", Day: d("2026-12-02"), Present: false}, {MemberID: "m2", Day: d("2026-12-03"), Present: false}}}
+	a := mustCompute(t, base, d("2026-12-04"), m("2026-12"))
+	base.Marks[0], base.Marks[1] = base.Marks[1], base.Marks[0]
+	b := mustCompute(t, base, d("2026-12-04"), m("2026-12"))
+	if !equalInts(shares(a), shares(b)) {
+		t.Fatalf("%v vs %v", shares(a), shares(b))
 	}
 }

@@ -1,6 +1,9 @@
 package domain
 
-import "sort"
+import (
+	"sort"
+	"time"
+)
 
 // Funding is where an expense is paid from (BUSINESS_LOGIC 5.2, R-FUND-1, R-FUND-2).
 type Funding string
@@ -120,7 +123,7 @@ func Compute(l Ledger, today Day, month Month) (Result, error) {
 	for i, mem := range l.Members {
 		idx[mem.ID] = i
 	}
-	if err := validate(l, idx); err != nil {
+	if err := validate(l, idx, today); err != nil {
 		return Result{}, err
 	}
 
@@ -217,7 +220,13 @@ func Compute(l Ledger, today Day, month Month) (Result, error) {
 		}
 	}
 	marks := presenceMarks(l.Marks)
-	for mo, pool := range pools {
+	months := make([]Month, 0, len(pools))
+	for mo := range pools {
+		months = append(months, mo)
+	}
+	sort.Slice(months, func(a, b int) bool { return months[a] < months[b] })
+	for _, mo := range months {
+		pool := pools[mo]
 		from := mo.First()
 		if l.Reset != nil && l.Reset.Date > from {
 			from = l.Reset.Date
@@ -273,21 +282,62 @@ func assert(r Result) error {
 	if r.Fund < 0 || r.Advances < 0 {
 		return ErrInvariant
 	}
-	var balances, shares int64
+	var balances, shares, monthShares int64
 	for _, f := range r.Members {
 		balances += f.Balance
 		shares += f.Share
+		monthShares += f.MonthShare
 	}
-	if balances != r.Fund-r.Advances || shares != r.Status.Spent || (r.Status.Over > 0 && r.Status.Left > 0) {
+	if balances != r.Fund-r.Advances || shares != r.Status.Spent || monthShares != r.Month.Spent || (r.Status.Over > 0 && r.Status.Left > 0) {
 		return ErrInvariant
 	}
 	return nil
 }
 
-func validate(l Ledger, idx map[string]int) error {
+// Limits keep one request bounded and refuse rows the schema would never hold.
+const (
+	maxMembers = 1000
+	maxWindows = 64
+	maxMarks   = 200000
+)
+
+var (
+	minDate = mustDay(2000, 1, 1)
+	maxDate = mustDay(2100, 12, 31)
+)
+
+func mustDay(y, mo, d int) Day {
+	return Day(time.Date(y, time.Month(mo), d, 0, 0, 0, 0, time.UTC).Unix() / 86400)
+}
+
+// validate refuses any input that would otherwise be priced silently wrong: non positive seq,
+// duplicate members or marks, inverted windows, dates outside 2000 to 2100, a reset in the future,
+// and an entry recorded after the reset that is dated before it or after today (BUSINESS_LOGIC 6.4).
+func validate(l Ledger, idx map[string]int, today Day) error {
+	if len(l.Members) > maxMembers || len(l.Marks) > maxMarks || len(idx) != len(l.Members) {
+		return ErrInvalid
+	}
+	for _, mem := range l.Members {
+		if len(mem.Windows) > maxWindows {
+			return ErrInvalid
+		}
+		for _, w := range mem.Windows {
+			if w.From > w.To || w.From < minDate {
+				return ErrInvalid
+			}
+		}
+	}
+	var cut int64
+	if l.Reset != nil {
+		if l.Reset.Seq < 0 || l.Reset.Date > today || l.Reset.Date < minDate {
+			return ErrInvalid
+		}
+		cut = l.Reset.Seq
+	}
 	seen := map[int64]bool{}
 	for _, e := range l.Expenses {
-		if e.Amount <= 0 || (e.Funding != FundingFund && e.Funding != FundingPersonal) || seen[e.Seq] {
+		if e.Amount <= 0 || e.Seq <= 0 || seen[e.Seq] || (e.Funding != FundingFund && e.Funding != FundingPersonal) ||
+			e.Date < minDate || e.Date > maxDate {
 			return ErrInvalid
 		}
 		if _, ok := idx[e.PayerID]; !ok {
@@ -296,10 +346,13 @@ func validate(l Ledger, idx map[string]int) error {
 			}
 			return ErrInvalid
 		}
+		if !e.Deleted && e.Seq > cut && (e.Date > today || (l.Reset != nil && e.Date < l.Reset.Date)) {
+			return ErrInvalid
+		}
 		seen[e.Seq] = true
 	}
 	for _, t := range l.TopUps {
-		if t.Amount <= 0 || seen[t.Seq] {
+		if t.Amount <= 0 || t.Seq <= 0 || seen[t.Seq] || t.Date < minDate || t.Date > maxDate {
 			return ErrInvalid
 		}
 		if _, ok := idx[t.MemberID]; !ok {
@@ -307,10 +360,13 @@ func validate(l Ledger, idx map[string]int) error {
 		}
 		seen[t.Seq] = true
 	}
+	marks := make(map[markKey]bool, len(l.Marks))
 	for _, mk := range l.Marks {
-		if _, ok := idx[mk.MemberID]; !ok {
+		k := markKey{mk.MemberID, mk.Day}
+		if _, ok := idx[mk.MemberID]; !ok || marks[k] {
 			return ErrInvalid
 		}
+		marks[k] = true
 	}
 	return nil
 }
@@ -381,7 +437,7 @@ func inWindow(ws []Window, day Day) bool {
 
 func overlaps(ws []Window, from, to Day) bool {
 	for _, w := range ws {
-		if w.From <= to && w.To >= from {
+		if w.From <= w.To && w.From <= to && w.To >= from {
 			return true
 		}
 	}
