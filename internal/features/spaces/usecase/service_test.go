@@ -519,3 +519,26 @@ func TestS6_AlreadyMemberWinsOverExpiredAndUsedUp(t *testing.T) {
 	_, err = h.svc.PreviewInvite(ctx, bob, rev.Token, ip)
 	wantCode(t, err, domain.CodeInviteBad)
 }
+
+// Every action is recorded in the activity log (owner decision 2026-12-14): creating a Space and joining it.
+func TestActivityRecordsCreateAndJoin(t *testing.T) {
+	h := newHarness()
+	sp := h.create(t, alice, "Our House")
+	inv := h.invite(t, alice, sp.ID, InviteInput{})
+	if _, err := h.svc.PreviewInvite(ctx, bob, inv.Token, ip); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.store.audit) != 1 || h.store.audit[0] != "space.create|"+alice+"|"+sp.ID {
+		t.Fatalf("after create: %v", h.store.audit)
+	}
+	if _, err := h.svc.AcceptInvite(ctx, bob, inv.Token, ip); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.AcceptInvite(ctx, bob, inv.Token, ip); err != nil { // already a member: no second row
+		t.Fatal(err)
+	}
+	want := []string{"space.create|" + alice + "|" + sp.ID, "member.join|" + bob + "|" + sp.ID}
+	if len(h.store.audit) != 2 || h.store.audit[0] != want[0] || h.store.audit[1] != want[1] {
+		t.Fatalf("%v", h.store.audit)
+	}
+}

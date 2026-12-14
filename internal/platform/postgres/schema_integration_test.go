@@ -88,13 +88,34 @@ func TestSchema_IdempotentInsertUsesOnConflict(t *testing.T) {
 	id := uuid4()
 	for i := 0; i < 3; i++ {
 		res, err := db.ExecContext(ctx, `INSERT INTO expenses (id, space_id, seq, amount, funding_source, payer_id, expense_date, created_by, created_at, updated_by, updated_at)
-			VALUES ($1, $2, $3, 500, 'FUND', $4, current_date, $4, now(), $4, now()) ON CONFLICT (id) DO NOTHING`, id, space, i+1, user)
+			VALUES ($1, $2, $3, 500, 'FUND', $4, current_date, $4, now(), $4, now()) ON CONFLICT (space_id, id) DO NOTHING`, id, space, i+1, user)
 		if err != nil {
 			t.Fatal(err)
 		}
 		n, _ := res.RowsAffected()
 		if (i == 0) != (n == 1) {
 			t.Fatalf("attempt %d affected %d rows", i, n)
+		}
+	}
+}
+
+// Security review L1: a client id is unique per Space. The same id in another Space is a separate row.
+func TestSchema_ClientIdIsScopedToTheSpace(t *testing.T) {
+	db, user, space := fixture(t)
+	var other string
+	if err := db.GetContext(ctx, &other, `INSERT INTO spaces (id, name, currency, timezone, created_by, created_at)
+		VALUES ($1, 'Other', 'MMK', 'Asia/Yangon', $2, now()) RETURNING id::text`, uuid4(), user); err != nil {
+		t.Fatal(err)
+	}
+	id := uuid4()
+	for _, sp := range []string{space, other} {
+		res, err := db.ExecContext(ctx, `INSERT INTO expenses (id, space_id, seq, amount, funding_source, payer_id, expense_date, created_by, created_at, updated_by, updated_at)
+			VALUES ($1, $2, 1, 500, 'FUND', $3, current_date, $3, now(), $3, now()) ON CONFLICT (space_id, id) DO NOTHING`, id, sp, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("space %s: id must be free in each Space, affected %d", sp, n)
 		}
 	}
 }

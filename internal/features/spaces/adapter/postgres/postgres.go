@@ -266,6 +266,13 @@ func (x *tx) AddMember(ctx context.Context, spaceID, userID string, role domain.
 	return n > 0, wrap("add member", err)
 }
 
+func (x *tx) Audit(ctx context.Context, a port.AuditEntry) error {
+	_, err := x.t.ExecContext(ctx, `INSERT INTO audit_log (space_id, actor_id, action, entity, entity_id, meta, at)
+		VALUES ($1::uuid, $2::uuid, $3, $4, NULLIF($5, '')::uuid, '{}'::jsonb, $6)`,
+		a.SpaceID, a.ActorID, a.Action, a.Entity, a.EntityID, a.At)
+	return wrap("audit", err)
+}
+
 func (x *tx) InviteForUpdate(ctx context.Context, hash []byte) (port.InviteRow, bool, error) {
 	var r inviteRow
 	err := x.t.GetContext(ctx, &r, `SELECT `+inviteCols+` FROM invites i WHERE i.token_hash = $1 FOR UPDATE`, hash)

@@ -41,6 +41,9 @@ type Config struct {
 		DefaultTimezone string
 		Limits          struct{ SpaceCreate, InviteCreate, JoinUser, JoinIP RateRule }
 	}
+	Ledger struct {
+		Limits struct{ WriteUser, WriteSpace RateRule }
+	}
 	Auth struct {
 		JWTSecret, HMACSecret  string
 		OTPTTL, OTPResendAfter time.Duration
@@ -266,6 +269,10 @@ func Load(get func(string) string) (Config, error) {
 	sp.Limits.InviteCreate = l.rule("SPACES_RL_INVITE", 30, time.Hour)
 	sp.Limits.JoinUser = l.rule("SPACES_RL_JOIN_USER", 20, 10*time.Minute)
 	sp.Limits.JoinIP = l.rule("SPACES_RL_JOIN_IP", 60, 10*time.Minute)
+
+	// Ledger write budgets: per user, and per Space for all members together (security review M1).
+	c.Ledger.Limits.WriteUser = l.rule("LEDGER_RL_WRITE_USER", 120, time.Minute)
+	c.Ledger.Limits.WriteSpace = l.rule("LEDGER_RL_WRITE_SPACE", 300, time.Minute)
 
 	if len(l.errs) > 0 {
 		return Config{}, fmt.Errorf("invalid configuration: %w", errors.Join(l.errs...))

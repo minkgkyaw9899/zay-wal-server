@@ -58,3 +58,9 @@ func (m Month) Last() Day { return (m + 1).First() - 1 }
 
 // String is YYYY-MM.
 func (m Month) String() string { return m.First().time().Format("2006-01") }
+
+// DayOf is the calendar day of an instant already expressed in the Space timezone (t.In(loc)).
+func DayOf(t time.Time) Day {
+	y, m, d := t.Date()
+	return Day(time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Unix() / 86400)
+}
