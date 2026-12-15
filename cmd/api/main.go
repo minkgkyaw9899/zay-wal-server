@@ -21,6 +21,10 @@ import (
 	authpg "github.com/minkgkyaw9899/zay-wal-server/internal/features/auth/adapter/postgres"
 	authvk "github.com/minkgkyaw9899/zay-wal-server/internal/features/auth/adapter/valkey"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/features/auth/usecase"
+	ledgerhttp "github.com/minkgkyaw9899/zay-wal-server/internal/features/ledger/adapter/http"
+	ledgerids "github.com/minkgkyaw9899/zay-wal-server/internal/features/ledger/adapter/ids"
+	ledgerpg "github.com/minkgkyaw9899/zay-wal-server/internal/features/ledger/adapter/postgres"
+	ledgeruc "github.com/minkgkyaw9899/zay-wal-server/internal/features/ledger/usecase"
 	spacescrypto "github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/adapter/crypto"
 	spaceshttp "github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/adapter/http"
 	spacespg "github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/adapter/postgres"
@@ -131,6 +135,9 @@ func run() error {
 			JoinUser: srule(sl.JoinUser), JoinIP: srule(sl.JoinIP)},
 	})
 	spaceshttp.New(spaceSvc).Register(e, authH.RequireAuth())
+	ledgerSvc := ledgeruc.New(ledgeruc.Deps{Store: ledgerpg.New(db), Clock: clock.System{}, IDs: ledgerids.Gen{}, Limiter: store},
+		ledgeruc.Config{WriteUser: ledgeruc.Rule(cfg.Ledger.Limits.WriteUser), WriteSpace: ledgeruc.Rule(cfg.Ledger.Limits.WriteSpace)})
+	ledgerhttp.New(ledgerSvc).Register(e, authH.RequireAuth())
 	registerTestHooks(e) // no-op unless built with -tags panichook (dev only)
 
 	sc := echo.StartConfig{

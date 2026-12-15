@@ -52,10 +52,14 @@ func IsUnavailable(err error) bool {
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
 		c := pe.Code
-		return strings.HasPrefix(c, "08") || strings.HasPrefix(c, "57") || c == "53300" || strings.HasPrefix(c, "53")
+		// 55P03 lock_not_available (lock_timeout), 57014 query_canceled (statement_timeout, in the 57 class).
+		return strings.HasPrefix(c, "08") || strings.HasPrefix(c, "57") || strings.HasPrefix(c, "53") || c == "55P03"
 	}
 	return false
 }
+
+// IsCanceled reports a request context that the caller cancelled (client disconnect). It is not an outage.
+func IsCanceled(err error) bool { return errors.Is(err, context.Canceled) }
 
 // IsUniqueViolation reports SQLSTATE 23505.
 func IsUniqueViolation(err error) bool {

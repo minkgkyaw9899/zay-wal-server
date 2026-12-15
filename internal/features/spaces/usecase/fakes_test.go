@@ -77,6 +77,7 @@ type memStore struct {
 	invites map[string]mInvite // by hash
 	seq     int
 	down    bool
+	audit   []string // "action|actor|space" of every audit row, rolled back with the transaction
 }
 
 func newMemStore() *memStore {
@@ -195,7 +196,7 @@ func (m *memStore) InTx(_ context.Context, fn func(port.Tx) error) error {
 	if m.down {
 		return errDown
 	}
-	spaces, members, invites, seq := map[string]mSpace{}, append([]mMember(nil), m.members...), map[string]mInvite{}, m.seq
+	spaces, members, invites, seq, audit := map[string]mSpace{}, append([]mMember(nil), m.members...), map[string]mInvite{}, m.seq, append([]string(nil), m.audit...)
 	for k, v := range m.spaces {
 		spaces[k] = v
 	}
@@ -203,7 +204,7 @@ func (m *memStore) InTx(_ context.Context, fn func(port.Tx) error) error {
 		invites[k] = v
 	}
 	if err := fn(memTx{m}); err != nil {
-		m.spaces, m.members, m.invites, m.seq = spaces, members, invites, seq
+		m.spaces, m.members, m.invites, m.seq, m.audit = spaces, members, invites, seq, audit
 		return err
 	}
 	return nil
@@ -256,6 +257,11 @@ func (t memTx) AddMember(_ context.Context, space, user string, role domain.Role
 	}
 	t.m.members = append(t.m.members, mMember{space, user, role, true})
 	return true, nil
+}
+
+func (t memTx) Audit(_ context.Context, a port.AuditEntry) error {
+	t.m.audit = append(t.m.audit, a.Action+"|"+a.ActorID+"|"+a.SpaceID)
+	return nil
 }
 
 func (t memTx) InviteForUpdate(_ context.Context, hash []byte) (port.InviteRow, bool, error) {

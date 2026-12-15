@@ -178,6 +178,9 @@ func (s *Service) CreateSpace(ctx context.Context, userID string, in CreateInput
 		if _, err := tx.AddMember(ctx, newID, userID, domain.RoleOwner, true, now); err != nil {
 			return err
 		}
+		if err := tx.Audit(ctx, port.AuditEntry{SpaceID: newID, ActorID: userID, Action: "space.create", Entity: "space", EntityID: newID, At: now}); err != nil {
+			return err
+		}
 		view, found, err := tx.SpaceView(ctx, userID, newID)
 		if err != nil {
 			return err
@@ -414,6 +417,9 @@ func (s *Service) AcceptInvite(ctx context.Context, userID, token string, m Meta
 			if !added {
 				// Cannot happen under the user and Space locks. Roll back so no use is consumed.
 				return errors.New("active membership appeared under lock")
+			}
+			if err := tx.Audit(ctx, port.AuditEntry{SpaceID: inv.SpaceID, ActorID: userID, Action: "member.join", Entity: "member", EntityID: userID, At: now}); err != nil {
+				return err
 			}
 		}
 		out.AlreadyMember = member

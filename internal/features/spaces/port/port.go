@@ -77,6 +77,16 @@ type Store interface {
 }
 
 // Tx is the transactional part of Store. Lock order is always user, then invite, then Space.
+// AuditEntry is one row of the Space activity log. It holds ids and a closed action code, never names or text.
+type AuditEntry struct {
+	SpaceID  string
+	ActorID  string
+	Action   string // for example space.create, member.join
+	Entity   string
+	EntityID string // empty for none
+	At       time.Time
+}
+
 type Tx interface {
 	// LockUser serialises work that counts a user's Spaces (the per-user limit).
 	LockUser(ctx context.Context, userID string) error
@@ -94,6 +104,8 @@ type Tx interface {
 	InviteForUpdate(ctx context.Context, hash []byte) (InviteRow, bool, error)
 	// ConsumeInviteUse adds one use if the invite is still usable. false when it is not.
 	ConsumeInviteUse(ctx context.Context, inviteID string, now time.Time) (bool, error)
+	// Audit appends one activity log row in the same transaction.
+	Audit(ctx context.Context, a AuditEntry) error
 	// SpaceView is the Space as seen by userID inside the transaction.
 	SpaceView(ctx context.Context, userID, spaceID string) (domain.Space, bool, error)
 }
