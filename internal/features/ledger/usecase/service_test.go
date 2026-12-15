@@ -40,7 +40,7 @@ func addMember(st *state, space, id, name string, role domain.Role) {
 func newEnv() *env {
 	st := newState()
 	for _, sp := range []string{S1, S2} {
-		st.spaces[sp] = port.Access{SpaceID: sp, Timezone: "Asia/Yangon", Currency: "MMK"}
+		st.spaces[sp] = port.Access{SpaceID: sp, Name: "Our House", Timezone: "Asia/Yangon", Currency: "MMK"}
 		st.active[sp] = true
 	}
 	addMember(st, S1, uA, "Aye", domain.RoleOwner)

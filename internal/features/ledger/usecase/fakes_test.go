@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -37,6 +38,7 @@ type state struct {
 	topups   map[string]port.TopUpRow
 	marks    map[string]domain.Mark // space|user|day
 	reset    map[string]*port.ResetRow
+	resetLog map[string][]port.ResetRow
 	seq      map[string]int64
 	audit    []port.AuditEntry
 }
@@ -44,7 +46,7 @@ type state struct {
 func newState() *state {
 	return &state{spaces: map[string]port.Access{}, active: map[string]bool{}, members: map[string]*fakeMember{},
 		expenses: map[string]port.ExpenseRow{}, topups: map[string]port.TopUpRow{}, marks: map[string]domain.Mark{},
-		reset: map[string]*port.ResetRow{}, seq: map[string]int64{}}
+		reset: map[string]*port.ResetRow{}, resetLog: map[string][]port.ResetRow{}, seq: map[string]int64{}}
 }
 
 func (s *state) clone() *state {
@@ -71,6 +73,9 @@ func (s *state) clone() *state {
 	for k, v := range s.reset {
 		c.reset[k] = v
 	}
+	for k, v := range s.resetLog {
+		c.resetLog[k] = append([]port.ResetRow(nil), v...)
+	}
 	for k, v := range s.seq {
 		c.seq[k] = v
 	}
@@ -84,6 +89,7 @@ type fakeStore struct {
 	failNext string // an audit action that should fail once, to test rollback
 	down     bool
 	locks    int // how many times a Space lock was taken
+	reads    int // how many lock free read snapshots were opened
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{st: newState()} }
@@ -141,6 +147,18 @@ func (x *fakeTx) Member(_ context.Context, spaceID, userID string) (port.MemberR
 
 func (x *fakeTx) LastReset(_ context.Context, spaceID string) (*port.ResetRow, error) {
 	return x.st.reset[spaceID], nil
+}
+
+func (x *fakeTx) InsertReset(_ context.Context, spaceID string, r port.ResetRow, _ string) (string, bool, error) {
+	for _, old := range x.st.resetLog[spaceID] {
+		if old.Seq == r.Seq {
+			return "", false, nil
+		}
+	}
+	rr := r
+	x.st.reset[spaceID] = &rr
+	x.st.resetLog[spaceID] = append(x.st.resetLog[spaceID], r)
+	return fmt.Sprintf("00000000-0000-4000-9000-%012d", len(x.st.resetLog[spaceID])), true, nil
 }
 
 func (x *fakeTx) NextSeq(_ context.Context, spaceID string) (int64, error) {
@@ -273,4 +291,170 @@ func (f *fakeStore) ActivityPage(_ context.Context, spaceID, userID string, q po
 		}
 	}
 	return out, true, nil
+}
+
+// ---- reads ----
+
+// Read runs fn on the live state with the store mutex held, like a snapshot transaction. It never counts a Space lock.
+func (f *fakeStore) Read(_ context.Context, spaceID, userID string, fn func(port.Access, port.ReadTx) error) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	if f.down {
+		return false, domain.Unavailable(errBoom)
+	}
+	acc, ok, _ := (&fakeTx{f: f, st: f.st}).Access(context.Background(), spaceID, userID)
+	if !ok {
+		return false, nil
+	}
+	return true, fn(acc, &fakeRead{st: f.st})
+}
+
+type fakeRead struct{ st *state }
+
+func (r *fakeRead) Snapshot(ctx context.Context, spaceID string, month domain.Month) (port.Snapshot, error) {
+	return (&fakeTx{st: r.st}).Snapshot(ctx, spaceID, month)
+}
+
+func (r *fakeRead) Members(_ context.Context, spaceID string) ([]port.MemberRow, error) {
+	var out []port.MemberRow
+	for _, m := range r.st.members {
+		if m.space == spaceID {
+			out = append(out, m.MemberRow)
+		}
+	}
+	sortMembers(out)
+	return out, nil
+}
+
+func (r *fakeRead) DaySnapshot(ctx context.Context, spaceID string, day domain.Day) (port.Snapshot, error) {
+	snap, _ := r.Snapshot(ctx, spaceID, day.Month())
+	var keep []port.ExpenseRow
+	for _, e := range snap.Expenses {
+		if e.Date == day {
+			keep = append(keep, e)
+		}
+	}
+	snap.Expenses, snap.TopUps, snap.Reset = keep, nil, nil
+	var marks []domain.Mark
+	for _, m := range snap.Marks {
+		if m.Day == day {
+			marks = append(marks, m)
+		}
+	}
+	snap.Marks = marks
+	return snap, nil
+}
+
+func (r *fakeRead) ExpensesOn(_ context.Context, spaceID string, day domain.Day, limit int) ([]port.ExpenseRow, error) {
+	var out []port.ExpenseRow
+	for _, e := range r.st.expenses {
+		if e.SpaceID == spaceID && e.Date == day && !e.Deleted {
+			out = append(out, e)
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Seq < out[b].Seq })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (r *fakeRead) TopUpsSinceReset(_ context.Context, spaceID string, limit int) ([]port.TopUpRow, error) {
+	var cut int64
+	if rs := r.st.reset[spaceID]; rs != nil {
+		cut = rs.Seq
+	}
+	var out []port.TopUpRow
+	for _, t := range r.st.topups {
+		if t.SpaceID == spaceID && t.Seq > cut {
+			out = append(out, t)
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Seq > out[b].Seq })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (r *fakeRead) DayTotals(_ context.Context, spaceID string, from, to domain.Day, payerID string) ([]port.DayAgg, error) {
+	by := map[domain.Day]*port.DayAgg{}
+	for _, e := range r.st.expenses {
+		if e.SpaceID != spaceID || e.Deleted || e.Date < from || e.Date > to || (payerID != "" && e.PayerID != payerID) {
+			continue
+		}
+		a := by[e.Date]
+		if a == nil {
+			a = &port.DayAgg{Day: e.Date}
+			by[e.Date] = a
+		}
+		a.Total += e.Amount
+		a.Count++
+	}
+	var out []port.DayAgg
+	for _, a := range by {
+		out = append(out, *a)
+	}
+	return out, nil
+}
+
+func (r *fakeRead) buckets(spaceID string, from, to domain.Day, g domain.Group) map[domain.Day]*port.HistoryAgg {
+	by := map[domain.Day]*port.HistoryAgg{}
+	get := func(d domain.Day) *port.HistoryAgg {
+		s := domain.BucketStart(d, g)
+		if by[s] == nil {
+			by[s] = &port.HistoryAgg{Start: s}
+		}
+		return by[s]
+	}
+	for _, e := range r.st.expenses {
+		if e.SpaceID == spaceID && !e.Deleted && e.Date >= from && e.Date <= to {
+			a := get(e.Date)
+			a.Spent += e.Amount
+			a.Expenses++
+		}
+	}
+	for _, t := range r.st.topups {
+		if t.SpaceID == spaceID && t.Date >= from && t.Date <= to {
+			get(t.Date).TopUps += t.Amount
+		}
+	}
+	return by
+}
+
+func (r *fakeRead) HistoryTotal(_ context.Context, spaceID string, from, to domain.Day) (int64, int64, int, error) {
+	var spent, tops int64
+	var n int
+	for _, a := range r.buckets(spaceID, from, to, domain.GroupYear) {
+		spent += a.Spent
+		tops += a.TopUps
+		n += a.Expenses
+	}
+	return spent, tops, n, nil
+}
+
+func (r *fakeRead) HistoryPage(_ context.Context, q port.HistoryQuery) ([]port.HistoryAgg, error) {
+	var out []port.HistoryAgg
+	for _, a := range r.buckets(q.SpaceID, q.From, q.To, q.Group) {
+		if !q.HasBefore || a.Start < q.Before {
+			out = append(out, *a)
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Start > out[b].Start })
+	if len(out) > q.Limit {
+		out = out[:q.Limit]
+	}
+	return out, nil
+}
+
+func (r *fakeRead) Resets(_ context.Context, spaceID string, from, to domain.Day) ([]port.ResetRow, error) {
+	var out []port.ResetRow
+	for _, x := range r.st.resetLog[spaceID] {
+		if x.Date >= from && x.Date <= to {
+			out = append(out, x)
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Seq > out[b].Seq })
+	return out, nil
 }

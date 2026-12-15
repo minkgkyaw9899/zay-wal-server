@@ -95,6 +95,17 @@ Remove the profile from the phone (Settings > General > VPN & Device Management)
 | `viewer@example.com` | viewer in Our House |
 | `empty@example.com` | none (empty state) |
 
+Seeded spaces (fixed ids, `GET /v1/spaces` lists them for the signed-in account):
+
+| Space | Id | Ledger data |
+|---|---|---|
+| Our House (MMK) | `5eed0001-0000-4000-8000-000000000001` | three expenses today, no top-up, so the status is **red** |
+| Trip to Hanoi (USD cents) | `5eed0002-0000-4000-8000-000000000002` | two expenses today, one PERSONAL advance |
+| Solo (MMK) | `5eed0003-0000-4000-8000-000000000003` | empty, the empty state |
+| Ledger Demo (MMK) | `5eed0004-0000-4000-8000-000000000004` | 45 days of expenses (FUND and PERSONAL), 7 top-ups, 4 absences, one reset marker on day 20, status **green**. Owner demo, editors aye and minh, reader viewer. Members joined 50 days ago |
+
+Every seeded entry also has an activity log row, so the activity tab is filled. Amounts are invented. Seeded ledger rows are inserted in recording order with the same `next_seq` the API uses, and a rerun adds nothing. The seed writes ledger rows with `ON CONFLICT DO NOTHING` and skips rows that exist.
+
 Fresh start: `make migrate-reset && make migrate-up && make seed`. Seeded accounts and the LAN mode (section 6) together expose a known password to the Wi-Fi, so do not leave `make up-lan` running on a shared network.
 
 **Reading a code (people and agents).** Mailpit is the dev mail sink. After a register or reset request, run `make mail-code EMAIL=newperson@example.com` (needs `curl` and `jq`), or open http://127.0.0.1:8025. The script prints the newest 6 digit code for that address, exit 1 if none. Per-email limits apply (section 5): a 429 means wait, it is not a seed bug.

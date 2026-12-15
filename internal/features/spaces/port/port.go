@@ -74,6 +74,31 @@ type Store interface {
 	InviteByHash(ctx context.Context, hash []byte, userID string) (InviteInfo, bool, error)
 	// InTx runs fn in one transaction. An error from fn rolls everything back and is returned unchanged.
 	InTx(ctx context.Context, fn func(Tx) error) error
+	// SpaceTimezone is the IANA zone of an active Space, without a caller. false when the Space is missing or not active.
+	SpaceTimezone(ctx context.Context, spaceID string) (string, bool, error)
+	// MemberInfo is one active member of a Space with the display name (personal data: never logged).
+	MemberInfo(ctx context.Context, spaceID, userID string) (MemberInfo, bool, error)
+	// ActivityWithin reports whether the Space log holds a counted action (BUSINESS_LOGIC 10.2 item 2) at or after since.
+	ActivityWithin(ctx context.Context, spaceID string, since time.Time) (bool, error)
+}
+
+// MemberInfo is an active member as the role endpoint shows it.
+type MemberInfo struct {
+	ID, DisplayName string
+	Role            domain.Role
+}
+
+// LedgerReader gives the read-only ledger figures the delete rule and the Member reply need. It is
+// implemented at wiring level on top of the ledger engine, so Spaces imports nothing from the ledger.
+type LedgerReader interface {
+	// Facts computes the Fund, Advances and every member's figures from the ledger as of now.
+	Facts(ctx context.Context, spaceID, timezone string, now time.Time) (LedgerFacts, error)
+}
+
+// LedgerFacts is the derived state of one Space. Members holds every person who is or was in it.
+type LedgerFacts struct {
+	Fund, Advances int64
+	Members        map[string]domain.Figures
 }
 
 // Tx is the transactional part of Store. Lock order is always user, then invite, then Space.
@@ -84,7 +109,9 @@ type AuditEntry struct {
 	Action   string // for example space.create, member.join
 	Entity   string
 	EntityID string // empty for none
-	At       time.Time
+	// Meta holds ids and codes only (closed key list in the schema), never names, notes or amounts.
+	Meta map[string]string
+	At   time.Time
 }
 
 type Tx interface {
@@ -106,6 +133,16 @@ type Tx interface {
 	ConsumeInviteUse(ctx context.Context, inviteID string, now time.Time) (bool, error)
 	// Audit appends one activity log row in the same transaction.
 	Audit(ctx context.Context, a AuditEntry) error
+	// Rename sets the Space name.
+	Rename(ctx context.Context, spaceID, name string) error
+	// ActiveRole returns the active role of a user in the Space. false when not an active member.
+	ActiveRole(ctx context.Context, spaceID, userID string) (domain.Role, bool, error)
+	// SetRole changes the role of an active member. false when there is no active membership.
+	SetRole(ctx context.Context, spaceID, userID string, role domain.Role, now time.Time) (bool, error)
+	// Leave ends the active membership (status removed, left_at set). History and shares stay. false when none.
+	Leave(ctx context.Context, spaceID, userID string, now time.Time) (bool, error)
+	// CancelRequestsOf closes every open request the user started or is the target of (reason requester_left or target_left).
+	CancelRequestsOf(ctx context.Context, spaceID, userID string, now time.Time) error
 	// SpaceView is the Space as seen by userID inside the transaction.
 	SpaceView(ctx context.Context, userID, spaceID string) (domain.Space, bool, error)
 }

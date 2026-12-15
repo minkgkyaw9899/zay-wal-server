@@ -14,7 +14,9 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	ledgerpg "github.com/minkgkyaw9899/zay-wal-server/internal/features/ledger/adapter/postgres"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/adapter/crypto"
+	"github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/adapter/ledgerfacts"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/domain"
 	"github.com/minkgkyaw9899/zay-wal-server/internal/features/spaces/usecase"
 	pg "github.com/minkgkyaw9899/zay-wal-server/internal/platform/postgres"
@@ -40,9 +42,10 @@ func setup(t *testing.T, maxPerUser int) (*usecase.Service, *sqlx.DB) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	big := usecase.Rule{Max: 100000, Window: time.Hour}
-	svc := usecase.New(usecase.Deps{Store: New(db), Limiter: allowAll{}, Secrets: crypto.New(), Clock: sysClock{}},
+	svc := usecase.New(usecase.Deps{Store: New(db), Limiter: allowAll{}, Secrets: crypto.New(), Clock: sysClock{},
+		Ledger: ledgerfacts.New(ledgerpg.New(db))},
 		usecase.Config{MaxPerUser: maxPerUser, DefaultTimezone: "Asia/Yangon",
-			Limits: usecase.Limits{SpaceCreate: big, InviteCreate: big, JoinUser: big, JoinIP: big}})
+			Limits: usecase.Limits{SpaceCreate: big, InviteCreate: big, JoinUser: big, JoinIP: big, ManageUser: big, ManageSpace: big}})
 	return svc, db
 }
 

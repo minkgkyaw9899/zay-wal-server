@@ -39,7 +39,12 @@ type Config struct {
 	Spaces struct {
 		MaxPerUser      int
 		DefaultTimezone string
-		Limits          struct{ SpaceCreate, InviteCreate, JoinUser, JoinIP RateRule }
+		Limits          struct{ SpaceCreate, InviteCreate, JoinUser, JoinIP, ManageUser, ManageSpace RateRule }
+	}
+	Requests struct {
+		Limits struct{ User, Space RateRule }
+		// SweepEvery is how often the expiry sweep runs. Expiry is also applied lazily on every read and vote.
+		SweepEvery time.Duration
 	}
 	Ledger struct {
 		Limits struct{ WriteUser, WriteSpace RateRule }
@@ -269,6 +274,16 @@ func Load(get func(string) string) (Config, error) {
 	sp.Limits.InviteCreate = l.rule("SPACES_RL_INVITE", 30, time.Hour)
 	sp.Limits.JoinUser = l.rule("SPACES_RL_JOIN_USER", 20, 10*time.Minute)
 	sp.Limits.JoinIP = l.rule("SPACES_RL_JOIN_IP", 60, 10*time.Minute)
+	// Space management writes (rename, role, leave): per user, and per Space for all members together.
+	sp.Limits.ManageUser = l.rule("SPACES_RL_MANAGE_USER", 60, time.Minute)
+	sp.Limits.ManageSpace = l.rule("SPACES_RL_MANAGE_SPACE", 120, time.Minute)
+	// Requests (create, vote, cancel): the same two level pattern.
+	c.Requests.Limits.User = l.rule("REQUESTS_RL_USER", 60, time.Minute)
+	c.Requests.Limits.Space = l.rule("REQUESTS_RL_SPACE", 120, time.Minute)
+	c.Requests.SweepEvery = l.dur("REQUESTS_SWEEP_EVERY", time.Minute)
+	if c.Requests.SweepEvery < time.Second {
+		l.bad("REQUESTS_SWEEP_EVERY must be at least 1s")
+	}
 
 	// Ledger write budgets: per user, and per Space for all members together (security review M1).
 	c.Ledger.Limits.WriteUser = l.rule("LEDGER_RL_WRITE_USER", 120, time.Minute)

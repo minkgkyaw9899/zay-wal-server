@@ -42,6 +42,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("seed ok: %d users, %d spaces, %d memberships added (0 means already seeded)\n", res.Users, res.Spaces, res.Memberships)
+	fmt.Printf("seed ok: %d users, %d spaces, %d memberships, %d ledger rows added (0 means already seeded)\n", res.Users, res.Spaces, res.Memberships, res.Entries)
 	return nil
 }

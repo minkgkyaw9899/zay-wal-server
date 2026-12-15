@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -38,6 +39,7 @@ type Member struct {
 // Space is a fake space with fixed ids so the clients can assert on them.
 type Space struct {
 	ID, Name, Currency, Timezone string
+	JoinedDaysAgo                int // members joined this many days ago, so a ledger can have history (0 means now)
 	OwnerEmail                   string
 	Members                      []Member
 }
@@ -77,12 +79,22 @@ func Plan() Data {
 				ID: "5eed0003-0000-4000-8000-000000000003", Name: "Solo", Currency: "MMK", Timezone: "Asia/Yangon",
 				OwnerEmail: "aye@example.com",
 			},
+			{
+				// Six weeks of ledger history: top-ups, personal advances, absences and a reset. Status is green.
+				ID: "5eed0004-0000-4000-8000-000000000004", Name: "Ledger Demo", Currency: "MMK", Timezone: "Asia/Yangon",
+				OwnerEmail: "demo@example.com", JoinedDaysAgo: 50,
+				Members: []Member{
+					{"aye@example.com", "editor"},
+					{"minh@example.com", "editor"},
+					{"viewer@example.com", "viewer"},
+				},
+			},
 		},
 	}
 }
 
 // Result counts rows newly inserted by this run (0 everywhere on a second run).
-type Result struct{ Users, Spaces, Memberships int }
+type Result struct{ Users, Spaces, Memberships, Entries int }
 
 // Run seeds in one transaction. env must be "local". The password is dev only and never logged.
 func Run(ctx context.Context, db *sqlx.DB, h Hasher, env, password string, now time.Time) (Result, error) {
@@ -129,16 +141,26 @@ func Run(ctx context.Context, db *sqlx.DB, h Hasher, env, password string, now t
 		}
 		n, _ := r.RowsAffected()
 		res.Spaces += int(n)
+		joined := now.AddDate(0, 0, -s.JoinedDaysAgo)
+		if n == 1 { // activity log: a new Space shows who created it
+			if _, err := tx.ExecContext(ctx, `INSERT INTO audit_log (space_id, actor_id, action, entity, entity_id, meta, at)
+				SELECT $1, u.id, 'space.create', 'space', $1, '{}'::jsonb, $2 FROM users u WHERE u.email = $3`, s.ID, joined, s.OwnerEmail); err != nil {
+				return res, errors.New("devseed: audit insert failed")
+			}
+		}
 
 		// The owner is the first collector (BUSINESS_LOGIC 5.1.3). Partial unique indexes make a rerun a no-op.
-		if err := addMember(ctx, tx, &res, s.ID, s.OwnerEmail, "owner", true, now); err != nil {
+		if err := addMember(ctx, tx, &res, s.ID, s.OwnerEmail, "owner", true, joined); err != nil {
 			return res, err
 		}
 		for _, m := range s.Members {
-			if err := addMember(ctx, tx, &res, s.ID, m.Email, m.Role, false, now); err != nil {
+			if err := addMember(ctx, tx, &res, s.ID, m.Email, m.Role, false, joined); err != nil {
 				return res, err
 			}
 		}
+	}
+	if err := seedLedger(ctx, tx, &res, data, now); err != nil {
+		return res, err
 	}
 	if err := tx.Commit(); err != nil {
 		return res, errors.New("devseed: commit failed")
@@ -157,6 +179,12 @@ func addMember(ctx context.Context, tx *sqlx.Tx, res *Result, spaceID, email, ro
 	}
 	n, _ := r.RowsAffected()
 	res.Memberships += int(n)
+	if n == 1 && role != "owner" { // activity log: who joined
+		if _, err := tx.ExecContext(ctx, `INSERT INTO audit_log (space_id, actor_id, action, entity, entity_id, meta, at)
+			SELECT $1, u.id, 'member.join', 'member', u.id, '{}'::jsonb, $2 FROM users u WHERE u.email = $3`, spaceID, now, email); err != nil {
+			return errors.New("devseed: audit insert failed")
+		}
+	}
 	return nil
 }
 
@@ -168,6 +196,13 @@ func CheckTarget(databaseURL string) error {
 	u, err := url.Parse(databaseURL)
 	if err != nil {
 		return ErrNotLocalTarget
+	}
+	// pgx lets these query keys override the host above, so a dev looking URL could still reach another database.
+	for key := range u.Query() {
+		switch strings.ToLower(key) {
+		case "host", "hostaddr", "service", "passfile":
+			return ErrNotLocalTarget
+		}
 	}
 	switch u.Hostname() {
 	case "postgres", "localhost", "127.0.0.1", "::1":

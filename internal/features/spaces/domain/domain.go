@@ -41,7 +41,9 @@ type Space struct {
 	Timezone    string
 	Role        Role
 	MemberCount int
-	CreatedAt   time.Time
+	// JoinedAt is when the caller's ACTIVE membership began. A rejoin is a new membership, so a new time.
+	JoinedAt  time.Time
+	CreatedAt time.Time
 }
 
 // Invite is returned once, at creation. Token is never stored in clear.

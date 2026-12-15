@@ -83,3 +83,25 @@ func TestD7_RefusesNonLocalDatabaseHost(t *testing.T) {
 		}
 	}
 }
+
+// L5: pgx lets host, hostaddr, service and passfile in the query override the authority, so any of them is refused.
+func TestL5_RefusesConnectionOverridesInTheQuery(t *testing.T) {
+	for _, key := range []string{"host", "hostaddr", "service", "passfile", "HOST", "Service"} {
+		u := "postgres://a:b@localhost:5432/z?" + key + "=db.prod.example.net"
+		if err := CheckTarget(u); !errors.Is(err, ErrNotLocalTarget) {
+			t.Fatalf("%s: want ErrNotLocalTarget, got %v", key, err)
+		}
+		u = "postgres://a:b@localhost:5432/z?sslmode=disable&" + key + "=x"
+		if err := CheckTarget(u); !errors.Is(err, ErrNotLocalTarget) {
+			t.Fatalf("%s after another key: want ErrNotLocalTarget, got %v", key, err)
+		}
+	}
+	// a harmless query stays fine
+	if err := CheckTarget("postgres://a:b@localhost:5432/z?sslmode=disable"); err != nil {
+		t.Fatal(err)
+	}
+	// key=value (DSN) form has no URL host at all, so it is refused too
+	if err := CheckTarget("host=db.prod.example.net user=a dbname=z"); !errors.Is(err, ErrNotLocalTarget) {
+		t.Fatalf("dsn form: %v", err)
+	}
+}

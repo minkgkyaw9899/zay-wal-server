@@ -106,3 +106,52 @@ type AttendanceResult struct {
 	Day     DayDetail
 	Summary SummaryView
 }
+
+// MemberView is the Member of features/ledger/spec.md Slice 3. Role is owner, editor or viewer. No email, no collector flag.
+type MemberView struct {
+	ID          string
+	DisplayName string
+	Role        string
+	IsMe        bool
+	Share       int64
+	MonthShare  int64
+	PaidIn      int64
+	Balance     int64
+}
+
+// DaysResult is GET days: one row per day, and the sum of the rows.
+type DaysResult struct {
+	Items []DayTotal
+	Total int64
+}
+
+// HistoryRow is one History group, clipped to the requested range.
+type HistoryRow struct {
+	Key          string
+	Group        string
+	StartDate    string
+	EndDate      string
+	Spent        int64
+	TopUps       int64
+	ExpenseCount int
+}
+
+type HistoryTotal struct {
+	Spent        int64
+	TopUps       int64
+	ExpenseCount int
+}
+
+// HistoryResult is GET history. NextCursor is empty on the last page.
+type HistoryResult struct {
+	Items      []HistoryRow
+	NextCursor string
+	Total      HistoryTotal
+	Resets     []ResetView
+}
+
+// ResetResult is the reply of POST reset.
+type ResetResult struct {
+	LastReset ResetView
+	Summary   SummaryView
+}
