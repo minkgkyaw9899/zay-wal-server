@@ -87,11 +87,15 @@ type View struct {
 	ExpiresAt       time.Time
 	Approvals       int
 	Needed          int
-	MyVote          string // approve, reject or none
+	TargetExpense   *ExpenseBrief // expense_delete only
+	MyVote          string        // approve, reject or none
 	CanVote         bool
 	CanCancel       bool
 	Reason          string // empty means null
 }
+
+// ExpenseBrief is the summary of the expense an expense_delete request targets.
+type ExpenseBrief = port.ExpenseBrief
 
 func personOf(names map[string]string, id string) Person {
 	return Person{ID: id, DisplayName: names[id]}
@@ -102,7 +106,7 @@ func personOf(names map[string]string, id string) Person {
 func view(it port.Item, me string, names map[string]string) View {
 	r := it.Request
 	v := View{ID: r.ID, Type: r.Type, Status: r.Status, RequestedBy: personOf(names, r.RequestedBy), TargetExpenseID: r.TargetExpenseID,
-		CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, MyVote: "none", Reason: r.Reason}
+		CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, MyVote: "none", Reason: r.Reason, TargetExpense: it.TargetExpense}
 	if r.TargetID != "" {
 		p := personOf(names, r.TargetID)
 		v.Target = &p

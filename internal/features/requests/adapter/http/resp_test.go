@@ -23,3 +23,24 @@ func TestD4_TargetExpenseIDIsOmittedUnlessExpenseDelete(t *testing.T) {
 		t.Fatalf("expense_delete must carry it: %s", b)
 	}
 }
+
+// E1: an expense_delete Request names what it deletes so the approver can decide: date, amount and note of the target.
+// Other types never carry the field.
+func TestE1_TargetExpenseSummaryIsOnlyForExpenseDelete(t *testing.T) {
+	base := usecase.View{ID: "r1", Type: domain.TypeRemoval, Status: domain.StatusOpen, CreatedAt: time.Now(), ExpiresAt: time.Now()}
+	b, _ := json.Marshal(toResp(base))
+	if strings.Contains(string(b), "targetExpense\"") {
+		t.Fatalf("removal must not carry targetExpense: %s", b)
+	}
+	base.Type, base.TargetExpenseID = domain.TypeExpenseDelete, "11111111-1111-4111-8111-111111111111"
+	base.TargetExpense = &usecase.ExpenseBrief{Date: "2026-12-14", Amount: 9000, Note: "Rice"}
+	b, _ = json.Marshal(toResp(base))
+	if !strings.Contains(string(b), `"targetExpense":{"date":"2026-12-14","amount":9000,"note":"Rice"}`) {
+		t.Fatalf("expense_delete must carry the summary: %s", b)
+	}
+	base.TargetExpense.Note = ""
+	b, _ = json.Marshal(toResp(base))
+	if !strings.Contains(string(b), `"note":null`) {
+		t.Fatalf("an empty note is null: %s", b)
+	}
+}

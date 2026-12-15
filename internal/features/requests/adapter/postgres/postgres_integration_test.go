@@ -445,6 +445,9 @@ func TestExpenseDeleteByEditorNeedsAnotherEditorOrOwner(t *testing.T) {
 	if err != nil || r.View.Status != domain.StatusOpen || r.View.Needed != 1 || r.View.TargetExpenseID != exp {
 		t.Fatalf("%+v %v", r, err)
 	}
+	if te := r.View.TargetExpense; te == nil || te.Amount != 9000 || len(te.Date) != 10 || te.Note != "" {
+		t.Fatalf("E1: the request must name its target: %+v", te)
+	}
 	if _, err := svc.Vote(ctx, a, tm.space, r.View.ID, domain.VoteApprove); code(err) != domain.CodeNotAVoter {
 		t.Fatalf("the requester approved their own: %v", err)
 	}
@@ -460,6 +463,10 @@ func TestExpenseDeleteByEditorNeedsAnotherEditorOrOwner(t *testing.T) {
 	v, err := svc.Vote(ctx, b, tm.space, r.View.ID, domain.VoteApprove)
 	if err != nil || v.Status != domain.StatusApproved {
 		t.Fatalf("%+v %v", v, err)
+	}
+	closed, err := svc.List(ctx, a, tm.space, "closed")
+	if err != nil || len(closed) == 0 || closed[0].TargetExpense == nil || closed[0].TargetExpense.Amount != 9000 {
+		t.Fatalf("E1: a closed request keeps naming a deleted expense: %+v %v", closed, err)
 	}
 	var ver int
 	var del *time.Time

@@ -214,13 +214,55 @@ func loadItems(ctx context.Context, q queryer, where string, args ...any) ([]por
 		}
 		byReq[v.RequestID][v.VoterID] = domain.Vote(v.Vote)
 	}
+	briefs, err := loadBriefs(ctx, q, rows)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]port.Item, 0, len(rows))
 	for _, r := range rows {
 		vs := byReq[r.ID]
 		if vs == nil {
 			vs = map[string]domain.Vote{}
 		}
-		out = append(out, port.Item{Request: r.request(), Votes: vs, Members: bySpace[r.SpaceID]})
+		out = append(out, port.Item{Request: r.request(), Votes: vs, Members: bySpace[r.SpaceID], TargetExpense: briefs[r.ID]})
+	}
+	return out, nil
+}
+
+// loadBriefs reads date, amount and note of the expense behind each expense_delete request in one query, keyed by request id.
+// A soft deleted expense is still named, so a closed request keeps saying what it deleted. Parameterized, scoped to the request's Space.
+func loadBriefs(ctx context.Context, q queryer, rows []reqDB) (map[string]*port.ExpenseBrief, error) {
+	ids := []string{}
+	for _, r := range rows {
+		if r.TargetExpenseID != "" {
+			ids = append(ids, r.ID)
+		}
+	}
+	out := map[string]*port.ExpenseBrief{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var got []struct {
+		RequestID string  `db:"request_id"`
+		Date      string  `db:"expense_date"`
+		Amount    int64   `db:"amount"`
+		Note      *string `db:"note"`
+	}
+	bq, bargs, err := sqlx.In(`SELECT r.id::text AS request_id, e.expense_date::text AS expense_date, e.amount, e.note
+		FROM space_requests r JOIN expenses e ON e.space_id = r.space_id AND e.id = r.target_expense_id
+		WHERE r.id IN (?)`, ids)
+	if err != nil {
+		return nil, wrap("load expense briefs", err)
+	}
+	if err := q.SelectContext(ctx, &got, sqlx.Rebind(sqlx.DOLLAR, bq), bargs...); err != nil {
+		return nil, wrap("load expense briefs", err)
+	}
+	for _, g := range got {
+		b := &port.ExpenseBrief{Date: g.Date, Amount: g.Amount}
+		if g.Note != nil {
+			b.Note = *g.Note
+		}
+		out[g.RequestID] = b
 	}
 	return out, nil
 }

@@ -49,6 +49,7 @@ type requestResp struct {
 	RequestedBy     personResp  `json:"requestedBy"`
 	Target          *personResp `json:"target"`
 	TargetExpenseID *string     `json:"targetExpenseId,omitempty"` // only for expense_delete, omitted otherwise
+	TargetExpense   *briefResp  `json:"targetExpense,omitempty"`   // only for expense_delete, names what it deletes
 	CreatedAt       string      `json:"createdAt"`
 	ExpiresAt       string      `json:"expiresAt"`
 	Approvals       int         `json:"approvals"`
@@ -57,6 +58,12 @@ type requestResp struct {
 	CanVote         bool        `json:"canVote"`
 	CanCancel       bool        `json:"canCancel"`
 	Reason          *string     `json:"reason"`
+}
+
+type briefResp struct {
+	Date   string  `json:"date"`
+	Amount int64   `json:"amount"`
+	Note   *string `json:"note"`
 }
 
 func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -72,6 +79,14 @@ func toResp(v usecase.View) requestResp {
 	if v.TargetExpenseID != "" {
 		id := v.TargetExpenseID
 		r.TargetExpenseID = &id
+	}
+	if v.TargetExpense != nil {
+		b := briefResp{Date: v.TargetExpense.Date, Amount: v.TargetExpense.Amount}
+		if v.TargetExpense.Note != "" {
+			n := v.TargetExpense.Note
+			b.Note = &n
+		}
+		r.TargetExpense = &b
 	}
 	if v.Reason != "" {
 		reason := v.Reason

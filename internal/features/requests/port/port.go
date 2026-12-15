@@ -29,6 +29,15 @@ type Item struct {
 	Request domain.Request
 	Votes   map[string]domain.Vote
 	Members []domain.Member
+	// TargetExpense names the expense of an expense_delete request (also after it was deleted), nil for other types.
+	TargetExpense *ExpenseBrief
+}
+
+// ExpenseBrief is the read-only summary an approver sees. Members can already read this expense, nothing new is exposed.
+type ExpenseBrief struct {
+	Date   string // YYYY-MM-DD
+	Amount int64
+	Note   string // empty means none
 }
 
 // Expired is one request the expiry closed.

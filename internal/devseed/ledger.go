@@ -29,6 +29,17 @@ func seedLedger(ctx context.Context, tx *sqlx.Tx, res *Result, data Data, now ti
 		if err := w.loadUsers(s); err != nil {
 			return err
 		}
+		// Dates move with the clock, so identity by date would add a second reset and new absences on a later day.
+		// The first expense id marks the Space as seeded: the whole ledger of a Space is written in one transaction.
+		var seeded bool
+		if err := tx.GetContext(ctx, &seeded, `SELECT EXISTS (SELECT 1 FROM expenses WHERE space_id = $1::uuid AND id = $2::uuid)`,
+			s.ID, w.id(1)); err != nil {
+			return errors.New("devseed: seeded check failed")
+		}
+		w.n = 0
+		if seeded {
+			continue
+		}
 		var err error
 		switch spaceNo {
 		case 1: // Our House: today only (the seeded members may have joined today). No top-up, so the status is red.

@@ -91,16 +91,36 @@ func TestD8_LedgerSeedIsIdempotentAndEngineValid(t *testing.T) {
 	if err := db.GetContext(ctx, &demo, `SELECT id::text FROM users WHERE email = 'demo@example.com'`); err != nil {
 		t.Fatal(err)
 	}
-	// A tiny extra expense forces the engine to replay every seeded row. Not idempotent on purpose, so use a fixed id.
-	r, err := svc.CreateExpense(ctx, demo, "5eed0004-0000-4000-8000-000000000004", ledgeruc.ExpenseInput{ID: "5eed0004-0009-4000-8000-000000000001", Amount: 100, Note: "Seed probe"})
+	// Read only: Summary replays every seeded row through the real engine and writes nothing into the seeded Spaces.
+	r, err := svc.Summary(ctx, demo, "5eed0004-0000-4000-8000-000000000004", "")
 	if err != nil {
 		t.Fatalf("engine refused the seeded ledger: %v", err)
 	}
-	if r.Summary.Status.Over != 0 || r.Summary.Status.Left <= 0 || r.Summary.LastReset == nil || len(r.Summary.Days) == 0 {
-		t.Fatalf("Ledger Demo must be green with a reset marker: %+v", r.Summary)
+	if r.Status.Over != 0 || r.Status.Left <= 0 || r.LastReset == nil || len(r.Days) == 0 {
+		t.Fatalf("Ledger Demo must be green with a reset marker: %+v", r)
 	}
-	r2, err := svc.CreateExpense(ctx, demo, "5eed0001-0000-4000-8000-000000000001", ledgeruc.ExpenseInput{ID: "5eed0001-0009-4000-8000-000000000001", Amount: 100, Note: "Seed probe"})
-	if err != nil || r2.Summary.Status.Over <= 0 {
-		t.Fatalf("Our House must be red (no top-up): %+v %v", r2.Summary.Status, err)
+	r2, err := svc.Summary(ctx, demo, "5eed0001-0000-4000-8000-000000000001", "")
+	if err != nil || r2.Status.Over <= 0 {
+		t.Fatalf("Our House must be red (no top-up): %+v %v", r2.Status, err)
+	}
+}
+
+// D9: the seed dates are relative to now, so a rerun on a later day must still add nothing (no second reset, no new absences).
+func TestD9_SeedOnALaterDayAddsNothing(t *testing.T) {
+	ctx := context.Background()
+	db, err := pg.Open(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := Run(ctx, db, crypto.NewArgon2id(1), "local", "Demo-Pass-1234", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Run(ctx, db, crypto.NewArgon2id(1), "local", "Demo-Pass-1234", time.Now().UTC().AddDate(0, 0, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res != (Result{}) {
+		t.Fatalf("a rerun three days later added rows: %+v", res)
 	}
 }
